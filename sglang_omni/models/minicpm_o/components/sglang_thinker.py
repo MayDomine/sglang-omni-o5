@@ -45,7 +45,8 @@ class MiniCPMOThinkerForCausalLM(nn.Module):
     ) -> None:
         super().__init__()
         self.root_config = config
-        if is_qwen3_5_moe_backbone(config):
+        self.hybrid_backbone = is_qwen3_5_moe_backbone(config)
+        if self.hybrid_backbone:
             self.config = Qwen3_5MoeTextConfig(**text_config_dict(config))
             self.language_model = Qwen3_5MoeForCausalLM(
                 self.config,
@@ -166,9 +167,16 @@ class MiniCPMOThinkerForCausalLM(nn.Module):
                 else:
                     pass
                 if name.startswith("llm."):
-                    yield name[len("llm.") :], loaded_weight
+                    name = name[len("llm.") :]
+                else:
+                    continue
+                if self.hybrid_backbone and name.startswith("model."):
+                    # note (MayDomine): The hybrid backbone holds its blocks directly, so the
+                    # checkpoint's model. prefix has no owner in that module.
+                    name = name[len("model.") :]
                 else:
                     pass
+                yield name, loaded_weight
 
         self.language_model.load_weights(_text_weights())
 
