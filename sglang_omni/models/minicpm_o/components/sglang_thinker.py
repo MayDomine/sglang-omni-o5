@@ -53,6 +53,14 @@ class MiniCPMOThinkerForCausalLM(nn.Module):
                 quant_config,
                 prefix=prefix,
             )
+            if getattr(self.language_model, "lm_head", None) is None:
+                # note (MayDomine): The hybrid backbone builds no output head, while this
+                # checkpoint ties nothing and carries a real lm_head tensor of its own.
+                self.language_model.lm_head = nn.Linear(
+                    self.config.hidden_size, self.config.vocab_size, bias=False
+                )
+            else:
+                pass
         else:
             self.config = derive_text_config(config)
             self.language_model = Qwen3ForCausalLM(
