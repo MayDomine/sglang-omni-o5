@@ -68,19 +68,28 @@ class WindowMergeBlock(nn.Module):
         residual = hidden_states
         normalized = self.layer_norm1(hidden_states)
 
-        window_index, window_cu_seqlens, tokens_per_window = window_attention_layout(
+        window_index, window_lengths, longest_window = window_attention_layout(
             tgt_sizes, self.merge_kernel
         )
         windowed = normalized[:, window_index, :]
-        attended = self.self_attn(
-            windowed,
-            cu_seqlens=window_cu_seqlens,
-            forward_metadata=prepare_vision_attention_metadata(
-                window_cu_seqlens,
-                device=device,
-                max_seqlen=tokens_per_window,
-            ),
-        )
+        # note (MayDomine): each window is its own sequence with its own length, so
+        # attention cannot mix tokens across a boundary the way one packed call would.
+        attended_windows = []
+        start = 0
+        for length in window_lengths.tolist():
+            end = start + length
+            cu_seqlens = torch.tensor([0, length], dtype=torch.int32, device=device)
+            attended_windows.append(
+                self.self_attn(
+                    windowed[:, start:end, :],
+                    cu_seqlens=cu_seqlens,
+                    forward_metadata=prepare_vision_attention_metadata(
+                        cu_seqlens, device=device, max_seqlen=length
+                    ),
+                )
+            )
+            start = end
+        attended = torch.cat(attended_windows, dim=1)
         hidden_states = residual + attended[:, torch.argsort(window_index), :]
 
         merged_rows, new_tgt_sizes = merge_window_patches(

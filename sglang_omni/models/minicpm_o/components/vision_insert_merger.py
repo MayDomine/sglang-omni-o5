@@ -22,46 +22,34 @@ def window_attention_layout(
     tgt_sizes: torch.Tensor,
     window_kernel: tuple[int, int] = WINDOW_KERNEL,
 ) -> tuple[torch.Tensor, torch.Tensor, int]:
-    """Return the reordering index, its cu_seqlens and the tokens per window.
+    """Return the reordering index, the real length of each window, and the widest window.
 
-    Each image contributes num_windows segments of window_h * window_w tokens,
-    laid out row by row, so attention runs inside a window rather than across
-    the whole slice.
+    Each image contributes one segment per window, row by row. A grid that does
+    not divide by the window keeps the leftover patches in a shorter final
+    window, so the segment lengths are not all equal.
     """
     window_h, window_w = window_kernel
-    tokens_per_window = window_h * window_w
     device = tgt_sizes.device
     indices: list[torch.Tensor] = []
-    cu_seqlens = [0]
+    lengths: list[int] = []
     offset = 0
     for height, width in tgt_sizes:
         height = _as_int(height)
         width = _as_int(width)
-        if height % window_h != 0 or width % window_w != 0:
-            raise ValueError(
-                f"patch grid {height}x{width} is not divisible by the window "
-                f"{window_h}x{window_w}"
-            )
-        else:
-            pass
         grid = torch.arange(height * width, device=device).reshape(height, width)
-        rows = height // window_h
-        columns = width // window_w
-        windows = grid.reshape(rows, window_h, columns, window_w)
-        windows = windows.permute(0, 2, 1, 3).reshape(rows * columns, tokens_per_window)
-        indices.append(windows.reshape(-1) + offset)
-        windows_per_image = rows * columns
-        cu_seqlens.extend(
-            (
-                torch.arange(1, windows_per_image + 1) * tokens_per_window
-                + cu_seqlens[-1]
-            ).tolist()
-        )
+        for row in range(0, height, window_h):
+            for column in range(0, width, window_w):
+                window = grid[
+                    row : min(row + window_h, height),
+                    column : min(column + window_w, width),
+                ]
+                indices.append(window.reshape(-1) + offset)
+                lengths.append(int(window.numel()))
         offset += height * width
     return (
         torch.cat(indices),
-        torch.tensor(cu_seqlens, dtype=torch.int32, device=device),
-        tokens_per_window,
+        torch.tensor(lengths, dtype=torch.int32, device=device),
+        max(lengths),
     )
 
 

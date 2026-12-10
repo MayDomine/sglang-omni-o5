@@ -28,25 +28,31 @@ def test_window_layout_reorders_each_two_by_two_window() -> None:
 
 
 def test_window_layout_counts_one_segment_per_window() -> None:
-    _, cu_seqlens, tokens_per_window = window_attention_layout(
-        torch.tensor([SLICE_GRID])
-    )
+    _, lengths, longest = window_attention_layout(torch.tensor([SLICE_GRID]))
     windows = (SLICE_GRID[0] // 2) * (SLICE_GRID[1] // 2)
-    assert cu_seqlens.numel() == windows + 1
-    assert int(cu_seqlens[-1]) == windows * tokens_per_window
-    assert int(cu_seqlens[1]) == tokens_per_window
+    assert lengths.shape == (windows,)
+    assert lengths.unique().tolist() == [4]
+    assert longest == 4
+
+
+def test_window_layout_keeps_a_ragged_edge_window_shorter() -> None:
+    index, lengths, longest = window_attention_layout(torch.tensor([(5, 5)]))
+    # Three windows per row: two full and a narrow last column, then a shorter last row.
+    assert lengths.tolist() == [4, 4, 2, 4, 4, 2, 2, 2, 1]
+    assert longest == 4
+    assert index.numel() == 25
 
 
 def test_window_layout_offsets_the_second_image() -> None:
-    index, cu_seqlens, _ = window_attention_layout(torch.tensor([SLICE_GRID, (16, 32)]))
+    index, lengths, _ = window_attention_layout(torch.tensor([SLICE_GRID, (16, 32)]))
     first = SLICE_GRID[0] * SLICE_GRID[1]
     assert int(index[first]) == first
-    assert int(cu_seqlens[-1]) == first + 16 * 32
+    assert int(lengths.sum()) == first + 16 * 32
 
 
-def test_window_layout_rejects_a_grid_that_does_not_fill_windows() -> None:
-    with pytest.raises(ValueError):
-        window_attention_layout(torch.tensor([(31, 32)]))
+def test_window_layout_accepts_a_grid_that_does_not_fill_windows() -> None:
+    _, lengths, _ = window_attention_layout(torch.tensor([(31, 32)]))
+    assert int(lengths.sum()) == 31 * 32
 
 
 def test_merge_returns_one_row_per_window_and_the_new_grid() -> None:
