@@ -8,7 +8,7 @@ from collections.abc import Iterable, Iterator
 import torch
 import torch.nn as nn
 from sglang.srt.configs.qwen3_5 import Qwen3_5MoeTextConfig
-from sglang.srt.layers.logits_processor import LogitsProcessorOutput
+from sglang.srt.layers.logits_processor import LogitsProcessor, LogitsProcessorOutput
 from sglang.srt.layers.quantization.base_config import QuantizationConfig
 from sglang.srt.model_executor.forward_batch_info import ForwardBatch
 from sglang.srt.models.qwen3 import Qwen3ForCausalLM
@@ -53,6 +53,9 @@ class MiniCPMOThinkerForCausalLM(nn.Module):
                 quant_config,
                 prefix=prefix,
             )
+            # note (MayDomine): The hybrid backbone returns hidden states and owns no
+            # logits processor, so the wrapper runs one to match the dense path.
+            self.logits_processor = LogitsProcessor(self.config.vocab_size)
             if getattr(self.language_model, "lm_head", None) is None:
                 # note (MayDomine): The hybrid backbone builds no output head, while this
                 # checkpoint ties nothing and carries a real lm_head tensor of its own.
@@ -165,13 +168,34 @@ class MiniCPMOThinkerForCausalLM(nn.Module):
         **kwargs: object,
     ) -> LogitsProcessorOutput:
         # note (Junnan Li): Request ids are part of the prefill interface; text-only prefill ignores them.
-        return self.language_model(
+        hidden_states = self.language_model(
             input_ids,
             positions,
             forward_batch,
             input_embeds=input_embeds,
             **kwargs,
         )
+        if self.hybrid_backbone:
+            if isinstance(hidden_states, tuple):
+                hidden_states, aux_hidden_states = hidden_states
+            else:
+                aux_hidden_states = None
+            # note (MayDomine): A pipeline-parallel partial return is already the
+            # engine's own output shape, so only a local hidden state is processed.
+            if not isinstance(hidden_states, torch.Tensor):
+                return hidden_states
+            else:
+                pass
+            return self.logits_processor(
+                input_ids,
+                hidden_states,
+                self.language_model.lm_head,
+                forward_batch,
+                aux_hidden_states,
+            )
+        else:
+            pass
+        return hidden_states
 
     def load_weights(self, weights: Iterable[tuple[str, torch.Tensor]]) -> None:
         def _text_weights() -> Iterator[tuple[str, torch.Tensor]]:
