@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Expose the flat MiniCPM-o checkpoint config as a Qwen3 text config."""
+"""Expose the flat MiniCPM-o checkpoint config as a text-backbone config."""
 
 from __future__ import annotations
 
@@ -10,6 +10,18 @@ from pathlib import Path
 import yaml
 from transformers import AutoConfig, PretrainedConfig
 from transformers.models.qwen3.configuration_qwen3 import Qwen3Config
+
+QWEN3_BACKBONE = "qwen3"
+QWEN3_5_MOE_BACKBONE = "qwen3_5_moe_text"
+FULL_ATTENTION_LAYER = "full_attention"
+
+OMNI_ONLY_CONFIG_KEYS = (
+    "vision_config",
+    "audio_config",
+    "tts_config",
+    "slice_config",
+    "auto_map",
+)
 
 
 class MiniCPMOConfig(PretrainedConfig):
@@ -87,21 +99,62 @@ def expand_venus_manifest(
     return manifest["models"][reference["model"]]["hf_config"]
 
 
-def derive_text_config(config: PretrainedConfig) -> Qwen3Config:
-    """Build the Qwen3 dense text config from the flat MiniCPM-o config."""
-    if getattr(config, "attention_bias", None) is not False:
+def is_qwen3_5_moe_backbone(config: PretrainedConfig) -> bool:
+    """Whether the flat config declares the Qwen3.5 MoE text backbone."""
+    return getattr(config, "text_model_type", None) == QWEN3_5_MOE_BACKBONE
+
+
+def full_attention_interval(layer_types: object) -> int | None:
+    """Return the N whose every Nth layer is full attention, or None when the layout differs.
+
+    The checkpoint lists layer types per layer; the generation engine expects the interval instead.
+    """
+    if not isinstance(layer_types, (list, tuple)) or not layer_types:
+        return None
+    full_layers = [
+        index for index, kind in enumerate(layer_types) if kind == FULL_ATTENTION_LAYER
+    ]
+    if not full_layers:
+        return None
+    for interval in range(1, len(layer_types) + 1):
+        if [
+            index for index in range(len(layer_types)) if (index + 1) % interval == 0
+        ] == full_layers:
+            return interval
+    return None
+
+
+def text_config_dict(config: PretrainedConfig) -> dict:
+    """Return the flat config fields that describe the text backbone."""
+    data = config.to_dict()
+    for key in OMNI_ONLY_CONFIG_KEYS:
+        data.pop(key, None)
+    if is_qwen3_5_moe_backbone(config):
+        data["model_type"] = QWEN3_5_MOE_BACKBONE
+        data["architectures"] = ["Qwen3_5MoeForCausalLM"]
+        interval = full_attention_interval(getattr(config, "layer_types", None))
+        if interval is not None:
+            data["full_attention_interval"] = interval
+        else:
+            pass
+    else:
+        data["model_type"] = QWEN3_BACKBONE
+        data["architectures"] = ["Qwen3ForCausalLM"]
+    return data
+
+
+def derive_text_config(config: PretrainedConfig) -> PretrainedConfig:
+    """Build the text backbone config from the flat MiniCPM-o config."""
+    if is_qwen3_5_moe_backbone(config):
+        return PretrainedConfig.from_dict(text_config_dict(config))
+    elif getattr(config, "attention_bias", None) is not False:
         raise NotImplementedError(
             "MiniCPM-o backbone dispatch: only attention_bias=false (Qwen3 "
-            "dense, version 4.5) is supported"
+            "dense, version 4.5) or a qwen3_5_moe_text checkpoint is supported"
         )
     else:
         pass
-    data = config.to_dict()
-    for key in ("vision_config", "audio_config", "tts_config", "slice_config"):
-        data.pop(key, None)
-    data["architectures"] = ["Qwen3ForCausalLM"]
-    data["model_type"] = "qwen3"
-    return Qwen3Config.from_dict(data)
+    return Qwen3Config.from_dict(text_config_dict(config))
 
 
 def register_minicpm_o_hf_config() -> None:

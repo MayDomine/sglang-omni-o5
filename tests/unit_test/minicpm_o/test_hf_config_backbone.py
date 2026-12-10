@@ -1,0 +1,108 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Tests for the MiniCPM-o backbone dispatch in hf_config."""
+
+from __future__ import annotations
+
+import pytest
+from transformers import PretrainedConfig
+from transformers.models.qwen3.configuration_qwen3 import Qwen3Config
+
+from sglang_omni.models.minicpm_o.hf_config import (
+    MiniCPMOConfig,
+    derive_text_config,
+    full_attention_interval,
+    is_qwen3_5_moe_backbone,
+    text_config_dict,
+)
+
+# 40 layers with every fourth one full attention, as a 5.0 checkpoint declares it.
+O5_LAYER_TYPES = [
+    "full_attention" if (index + 1) % 4 == 0 else "linear_attention"
+    for index in range(40)
+]
+# The tokenizer and embedding widths differ by reserved slots; neither is the vocabulary size a test may assume.
+O5_VOCAB_SIZE = 248168
+
+
+def o5_config(**overrides: object) -> MiniCPMOConfig:
+    fields = {
+        "attention_bias": False,
+        "text_model_type": "qwen3_5_moe_text",
+        "layer_types": O5_LAYER_TYPES,
+        "num_hidden_layers": 40,
+        "vocab_size": O5_VOCAB_SIZE,
+        "vision_config": {"model_type": "siglip_vision_model"},
+    }
+    fields.update(overrides)
+    return MiniCPMOConfig(**fields)
+
+
+def test_full_attention_interval_from_forty_layers() -> None:
+    assert full_attention_interval(O5_LAYER_TYPES) == 4
+
+
+def test_full_attention_interval_accepts_every_layer() -> None:
+    assert full_attention_interval(["full_attention"] * 4) == 1
+
+
+def test_full_attention_interval_is_none_without_layer_types() -> None:
+    assert full_attention_interval(None) is None
+    assert full_attention_interval([]) is None
+
+
+def test_full_attention_interval_is_none_for_an_irregular_layout() -> None:
+    layer_types = [
+        "linear_attention",
+        "full_attention",
+        "linear_attention",
+        "linear_attention",
+    ]
+    assert full_attention_interval(layer_types) is None
+
+
+def test_full_attention_interval_is_none_without_any_full_layer() -> None:
+    assert full_attention_interval(["linear_attention"] * 4) is None
+
+
+def test_is_qwen3_5_moe_backbone_reads_the_checkpoint_field() -> None:
+    assert is_qwen3_5_moe_backbone(o5_config())
+    assert not is_qwen3_5_moe_backbone(MiniCPMOConfig(attention_bias=False))
+
+
+def test_text_config_dict_carries_the_interval_for_o5() -> None:
+    data = text_config_dict(o5_config())
+    assert data["model_type"] == "qwen3_5_moe_text"
+    assert data["architectures"] == ["Qwen3_5MoeForCausalLM"]
+    assert data["full_attention_interval"] == 4
+    assert data["vocab_size"] == O5_VOCAB_SIZE
+
+
+def test_text_config_dict_drops_omni_sections() -> None:
+    data = text_config_dict(o5_config())
+    for key in ("vision_config", "audio_config", "tts_config", "slice_config"):
+        assert key not in data
+
+
+def test_text_config_dict_keeps_the_dense_backbone_name() -> None:
+    data = text_config_dict(MiniCPMOConfig(attention_bias=False, hidden_size=4096))
+    assert data["model_type"] == "qwen3"
+    assert data["architectures"] == ["Qwen3ForCausalLM"]
+    assert "full_attention_interval" not in data
+
+
+def test_derive_text_config_builds_a_qwen3_config_for_the_dense_backbone() -> None:
+    config = derive_text_config(MiniCPMOConfig(attention_bias=False, hidden_size=4096))
+    assert isinstance(config, Qwen3Config)
+    assert config.hidden_size == 4096
+
+
+def test_derive_text_config_accepts_the_o5_backbone() -> None:
+    config = derive_text_config(o5_config())
+    assert isinstance(config, PretrainedConfig)
+    assert config.model_type == "qwen3_5_moe_text"
+    assert config.full_attention_interval == 4
+
+
+def test_derive_text_config_rejects_an_unknown_backbone() -> None:
+    with pytest.raises(NotImplementedError):
+        derive_text_config(MiniCPMOConfig(attention_bias=True))
