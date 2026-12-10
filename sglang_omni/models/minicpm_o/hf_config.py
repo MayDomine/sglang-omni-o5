@@ -143,10 +143,25 @@ def text_config_dict(config: PretrainedConfig) -> dict:
     return data
 
 
+def hybrid_text_config(config: PretrainedConfig) -> PretrainedConfig:
+    """Return the hybrid text config, using the engine's class when it is importable.
+
+    The registration asks for this config's type to decide whether the model is
+    hybrid, and only the engine's own class satisfies that test. The import stays
+    local so this module keeps working where the engine is absent.
+    """
+    fields = text_config_dict(config)
+    try:
+        from sglang.srt.configs.qwen3_5 import Qwen3_5MoeTextConfig
+    except ImportError:
+        return PretrainedConfig.from_dict(fields)
+    return Qwen3_5MoeTextConfig(**fields)
+
+
 def derive_text_config(config: PretrainedConfig) -> PretrainedConfig:
     """Build the text backbone config from the flat MiniCPM-o config."""
     if is_qwen3_5_moe_backbone(config):
-        return PretrainedConfig.from_dict(text_config_dict(config))
+        return hybrid_text_config(config)
     elif getattr(config, "attention_bias", None) is not False:
         raise NotImplementedError(
             "MiniCPM-o backbone dispatch: only attention_bias=false (Qwen3 "
