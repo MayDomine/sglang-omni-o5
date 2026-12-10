@@ -18,8 +18,10 @@ from sglang_omni.models.minicpm_o.components.sglang_thinker import (
     MiniCPMOThinkerForCausalLM,
 )
 from sglang_omni.models.minicpm_o.hf_config import (
+    MiniCPMOConfig,
     is_qwen3_5_moe_backbone,
     register_minicpm_o_hf_config,
+    text_config_dict,
 )
 from sglang_omni.models.minicpm_o.native_config import (
     DEFAULT_WINDOW_SETTINGS,
@@ -41,6 +43,33 @@ from sglang_omni.scheduling.generation_batch_policy import (
 )
 from sglang_omni.scheduling.omni_scheduler import OmniScheduler
 from sglang_omni.scheduling.sglang_backend.output_processor import SGLangOutputProcessor
+
+
+def install_hybrid_text_config() -> None:
+    """Make a hybrid checkpoint's text config an sglang config, not a plain one.
+
+    The attention registry decides whether a model is hybrid by testing the type
+    get_text_config returns against sglang's own config classes, and our config
+    returns a plain PretrainedConfig to stay free of sglang imports. This override
+    lives here, on the construction side, so that module keeps its property and
+    the registry still recognises the model.
+    """
+    if getattr(MiniCPMOConfig, "_hybrid_text_config_installed", False):
+        return
+    else:
+        pass
+    from sglang.srt.configs.qwen3_5 import Qwen3_5MoeTextConfig
+
+    plain_get_text_config = MiniCPMOConfig.get_text_config
+
+    def hybrid_get_text_config(self, decoder: bool = False):
+        if is_qwen3_5_moe_backbone(self):
+            return Qwen3_5MoeTextConfig(**text_config_dict(self))
+        else:
+            return plain_get_text_config(self, decoder)
+
+    MiniCPMOConfig.get_text_config = hybrid_get_text_config
+    MiniCPMOConfig._hybrid_text_config_installed = True
 
 
 def check_window_kv_cache(window: MiniCPMODuplexWindow, kv_cache: KVCache) -> None:
@@ -129,6 +158,7 @@ class MiniCPMOThinkerEngineBuilder(SGLangGenerationEngineBuilder):
 
     def pre_infra_setup(self, checkpoint_dir: str) -> None:
         register_minicpm_o_hf_config()
+        install_hybrid_text_config()
         ModelRegistry.models["MiniCPMO"] = MiniCPMOThinkerForCausalLM
         self.tokenizer = get_tokenizer(checkpoint_dir, trust_remote_code=True)
 
