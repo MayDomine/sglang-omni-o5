@@ -79,6 +79,12 @@ class MiniCPMOThinkerForCausalLM(nn.Module):
 
     @property
     def model(self) -> nn.Module:
+        if self.hybrid_backbone:
+            # note (MayDomine): The hybrid backbone holds its blocks directly and has no
+            # model submodule to unwrap.
+            return self.language_model
+        else:
+            pass
         return self.language_model.model
 
     @property
