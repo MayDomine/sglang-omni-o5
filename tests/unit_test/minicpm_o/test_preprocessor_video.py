@@ -1478,6 +1478,23 @@ def test_cuda_image_packing_matches_reference(
             torch.testing.assert_close(
                 actual_slice.cpu(), expected_slice, rtol=0, atol=0
             )
+        # The checkpoint processor expands each image sentinel into the token
+        # count these fields carry, so they must match the reference exactly.
+        if "grids" in expected:
+            assert actual["grids"] == [
+                [[int(x) for x in grid] for grid in per_batch]
+                for per_batch in expected["grids"]
+            ]
+        if "source_image_visual_tokens" in expected:
+            assert actual["source_image_visual_tokens"] == [
+                [int(x) for x in per_image]
+                for per_image in expected["source_image_visual_tokens"]
+            ]
+        if "patch_visual_tokens" in expected:
+            assert actual["patch_visual_tokens"] == [
+                [int(x) for x in per_image]
+                for per_image in expected["patch_visual_tokens"]
+            ]
 
 
 def test_cpu_processor_preserves_reference(
