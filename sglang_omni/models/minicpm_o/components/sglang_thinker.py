@@ -55,7 +55,7 @@ class MiniCPMOThinkerForCausalLM(nn.Module):
             )
             # note (MayDomine): The hybrid backbone returns hidden states and owns no
             # logits processor, so the wrapper runs one to match the dense path.
-            self.logits_processor = LogitsProcessor(self.config.vocab_size)
+            self.logits_processor = LogitsProcessor(self.config)
             if getattr(self.language_model, "lm_head", None) is None:
                 # note (MayDomine): The hybrid backbone builds no output head, while this
                 # checkpoint ties nothing and carries a real lm_head tensor of its own.
