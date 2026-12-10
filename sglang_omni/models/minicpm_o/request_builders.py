@@ -11,6 +11,10 @@ from typing import TYPE_CHECKING
 import torch
 import xxhash
 
+from sglang_omni.models.minicpm_o.canvas_positions import (
+    CanvasSpecialTokens,
+    canvas_position_ids,
+)
 from sglang_omni.models.minicpm_o.payload_types import (
     MiniCPMOPipelineState,
     ThinkerOutput,
@@ -72,6 +76,30 @@ def build_encoder_request(
         # A result resolved during preprocessing bypasses the forward the same way.
         skip_result=cached_result if isinstance(cached_result, dict) else None,
     )
+
+
+def canvas_special_tokens(
+    tokenizer: PreTrainedTokenizerBase | None,
+) -> CanvasSpecialTokens | None:
+    """Return the token ids canvas positions key on, or None when the tokenizer lacks them."""
+    if tokenizer is None:
+        return None
+    else:
+        pass
+    ids: dict[str, int] = {}
+    for field, token in (
+        ("image_start", "<image>"),
+        ("image_end", "</image>"),
+        ("slice_start", "<slice>"),
+        ("slice_end", "</slice>"),
+    ):
+        token_id = tokenizer.convert_tokens_to_ids(token)
+        if token_id is None or token_id == tokenizer.unk_token_id or token_id < 0:
+            return None
+        else:
+            ids[field] = int(token_id)
+    newline = tokenizer.encode("\n", add_special_tokens=False)
+    return CanvasSpecialTokens(**ids, newline=newline[0] if newline else None)
 
 
 def apply_mm_pad_values(
@@ -180,6 +208,25 @@ def build_sglang_thinker_request(
     sampling_params.verify(vocab_size)
 
     input_ids = input_ids.to(dtype=torch.long)
+    # note (MayDomine): canvas positions key on the structural tokens, so they are computed
+    # before the shared placeholders become cache-key ids.
+    canvas_mrope: tuple[torch.Tensor, torch.Tensor] | None = None
+    if "tgt_sizes" in model_inputs:
+        image_info = (state.mm_inputs or {}).get("image")
+        bounds = image_info.get("bounds") if isinstance(image_info, dict) else None
+        special = canvas_special_tokens(tokenizer)
+        if special is not None and bounds is not None and bounds.numel():
+            positions = canvas_position_ids(
+                input_ids,
+                bounds.to(dtype=torch.long, device=input_ids.device),
+                model_inputs["tgt_sizes"].to(dtype=torch.long, device=input_ids.device),
+                special,
+            )
+            canvas_mrope = (positions, positions.amax() - input_ids.shape[0])
+        else:
+            pass
+    else:
+        pass
     mm_positions = None
     if model_inputs:
         input_ids, mm_positions = apply_mm_pad_values(
@@ -203,6 +250,17 @@ def build_sglang_thinker_request(
     else:
         pass
     req.tokenizer = tokenizer
+    if canvas_mrope is not None:
+        from sglang.srt.managers.schedule_batch import MultimodalInputs
+
+        # note (MayDomine): the scheduler keeps positions the request already carries and
+        # only computes its own when the field is empty, so an empty media list is enough.
+        mm_inputs = MultimodalInputs(mm_items=[])
+        mm_inputs.mrope_positions = canvas_mrope[0]
+        mm_inputs.mrope_position_delta = canvas_mrope[1]
+        req.multimodal_inputs = mm_inputs
+    else:
+        pass
 
     req.omni_model_inputs = model_inputs if model_inputs else None
     req._omni_consumed = None  # noqa: leading-underscore  # upstream spelling, or the public name is already taken

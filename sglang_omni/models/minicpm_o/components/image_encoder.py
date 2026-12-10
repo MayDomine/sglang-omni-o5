@@ -8,7 +8,10 @@ import torch.nn as nn
 from torch.nn.utils.rnn import pad_sequence
 from transformers import PretrainedConfig
 
-from sglang_omni.models.minicpm_o.hf_config import MiniCPMOConfig
+from sglang_omni.models.minicpm_o.hf_config import (
+    MiniCPMOConfig,
+    is_qwen3_5_moe_backbone,
+)
 from sglang_omni.models.weight_loader import (
     load_weights_by_prefix,
     resolve_dtype,
@@ -137,6 +140,9 @@ class MiniCPMOImageEncoder(nn.Module):
         torch_dtype = resolve_dtype(dtype)
         model_dir = str(resolve_model_path(model_path))
         config = MiniCPMOConfig.from_pretrained(model_dir)
+        # note (MayDomine): The hybrid thinker places image tokens on a canvas and needs the
+        # patch grid the connector reduced, which only this stage still holds.
+        self.emits_canvas_grid = is_qwen3_5_moe_backbone(config)
         self.device = torch.device(device)
         self.dtype = torch_dtype
 
@@ -285,4 +291,9 @@ class MiniCPMOImageEncoder(nn.Module):
         else:
             vision_embedding = self.resampler(vision_embedding, tgt_sizes_cpu)
 
-        return {"image_embeds": vision_embedding.flatten(0, 1)}
+        encoded: dict[str, object] = {"image_embeds": vision_embedding.flatten(0, 1)}
+        if self.emits_canvas_grid:
+            encoded["tgt_sizes"] = tgt_sizes_cpu
+        else:
+            pass
+        return encoded
