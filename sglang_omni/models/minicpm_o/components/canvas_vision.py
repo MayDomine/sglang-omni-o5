@@ -129,3 +129,34 @@ def run_tower_with_insert(
         else:
             pass
     return hidden_states
+
+
+class DownsampleMLP(nn.Module):
+    """One 2x2 merge step: normalize the flattened window, then project it."""
+
+    def __init__(self, hidden_size: int, output_size: int) -> None:
+        super().__init__()
+        merged_dim = hidden_size * 4
+        self.pre_norm = nn.LayerNorm(merged_dim, eps=1e-6)
+        self.mlp = nn.Sequential(
+            nn.Linear(merged_dim, merged_dim),
+            nn.GELU(),
+            nn.Linear(merged_dim, output_size),
+        )
+
+
+class CanvasPatchMerger(nn.Module):
+    """Final downsample from the vision width to the language width.
+
+    The checkpoint keeps it as a single-entry module list, so the names line up
+    with resampler.mlp.0.* without a translation table.
+    """
+
+    def __init__(self, hidden_size: int, llm_embed_dim: int) -> None:
+        super().__init__()
+        self.mlp = nn.ModuleList([DownsampleMLP(hidden_size, llm_embed_dim)])
+
+    def forward(self, rows: list[tuple[torch.Tensor, torch.Tensor]]) -> torch.Tensor:
+        step = self.mlp[0]
+        outputs = [step.mlp(step.pre_norm(flat)) for flat, _ in rows]
+        return torch.cat(outputs, dim=0)

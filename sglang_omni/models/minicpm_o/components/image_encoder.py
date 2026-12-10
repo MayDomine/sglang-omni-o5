@@ -8,6 +8,15 @@ import torch.nn as nn
 from torch.nn.utils.rnn import pad_sequence
 from transformers import PretrainedConfig
 
+from sglang_omni.models.minicpm_o.components.canvas_vision import (
+    CanvasPatchMerger,
+    WindowMergeBlock,
+    run_tower_with_insert,
+)
+from sglang_omni.models.minicpm_o.components.vision_insert_merger import (
+    image_patch_offsets,
+    merge_window_patches,
+)
 from sglang_omni.models.minicpm_o.hf_config import (
     MiniCPMOConfig,
     is_qwen3_5_moe_backbone,
@@ -160,23 +169,47 @@ class MiniCPMOImageEncoder(nn.Module):
         self.vpm = vpm
 
         embed_dim = config.hidden_size
-        resampler = Resampler2_5(
-            num_queries=config.query_num,
-            embed_dim=embed_dim,
-            num_heads=embed_dim // 128,
-            kv_dim=vision_config.hidden_size,
-        )
-        load_srt_weights(
-            resampler, load_weights_by_prefix(model_dir, prefix=("resampler.",))
-        )
-        self.resampler = resampler
+        if self.emits_canvas_grid:
+            # note (MayDomine): The hybrid tower merges patches inside the stack and finishes
+            # with a plain 2x2 downsample, so it has no perceiver resampler to load.
+            self.canvas_block = WindowMergeBlock(vision_config)
+            load_srt_weights(
+                self.canvas_block,
+                load_weights_by_prefix(model_dir, prefix=("vit_merger.",)),
+            )
+            self.canvas_merger = CanvasPatchMerger(
+                vision_config.hidden_size, embed_dim
+            )
+            load_srt_weights(
+                self.canvas_merger,
+                load_weights_by_prefix(model_dir, prefix=("resampler.",)),
+            )
+            self.insert_layer_id = int(getattr(config, "insert_layer_id", 6))
+            self.resampler = None
+        else:
+            resampler = Resampler2_5(
+                num_queries=config.query_num,
+                embed_dim=embed_dim,
+                num_heads=embed_dim // 128,
+                kv_dim=vision_config.hidden_size,
+            )
+            load_srt_weights(
+                resampler, load_weights_by_prefix(model_dir, prefix=("resampler.",))
+            )
+            self.resampler = resampler
+            self.canvas_block = None
+            self.canvas_merger = None
+            self.insert_layer_id = 0
 
         self.eval()
         self.to(device=self.device, dtype=torch_dtype)
-        # note (MayDomine): rebuild the positional cache in fp32 after the bf16 cast.
-        self.resampler._set_2d_pos_cache(
-            self.resampler.max_size, device=device
-        )  # noqa: leading-underscore  # upstream spelling, or the public name is already taken
+        if self.resampler is not None:
+            # note (MayDomine): rebuild the positional cache in fp32 after the bf16 cast.
+            self.resampler._set_2d_pos_cache(
+                self.resampler.max_size, device=device
+            )  # noqa: leading-underscore  # upstream spelling, or the public name is already taken
+        else:
+            pass
 
         self.vision_batch_size = int(getattr(config, "vision_batch_size", 16))
 
@@ -219,6 +252,39 @@ class MiniCPMOImageEncoder(nn.Module):
         out[valid] = packed.squeeze(0)
         return out
 
+
+    def run_canvas_vpm(
+        self,
+        pixel_values: torch.Tensor,
+        patch_attn_mask: torch.Tensor,
+        tgt_sizes: torch.Tensor,
+        patch_counts_cpu: torch.Tensor,
+    ) -> torch.Tensor:
+        """Run the hybrid tower and return one row per language token, in slice order."""
+        embeds = self.vpm.embeddings(
+            pixel_values=pixel_values,
+            patch_attention_mask=patch_attn_mask,
+            tgt_sizes=tgt_sizes,
+        )
+        valid = patch_attn_mask[:, 0, :].to(embeds.device)
+        packed = embeds[valid].unsqueeze(0)
+        device_sizes = tgt_sizes.to(embeds.device)
+        offsets = image_patch_offsets(device_sizes)
+        packed = run_tower_with_insert(
+            self.vpm.encoder.layers,
+            packed,
+            device_sizes,
+            offsets,
+            self.canvas_block,
+            self.insert_layer_id,
+        )
+        packed = self.vpm.post_layernorm(packed)
+        merged_sizes = device_sizes // 2
+        rows, _ = merge_window_patches(
+            packed, merged_sizes, image_patch_offsets(merged_sizes)
+        )
+        return self.canvas_merger(rows)
+
     @torch.no_grad()
     def forward(
         self,
@@ -255,6 +321,26 @@ class MiniCPMOImageEncoder(nn.Module):
         )
 
         chunk = self.vision_batch_size
+        if self.canvas_block is not None:
+            pieces = []
+            for start in range(0, batch_size, chunk):
+                end = start + chunk
+                pieces.append(
+                    self.run_canvas_vpm(
+                        all_pixel_values[start:end],
+                        patch_attn_mask[start:end],
+                        tgt_sizes_cpu[start:end],
+                        patch_counts_cpu[start:end],
+                    )
+                )
+            image_embeds = torch.cat(pieces, dim=0)
+            encoded = {"image_embeds": image_embeds}
+            if self.emits_canvas_grid:
+                encoded["tgt_sizes"] = (tgt_sizes_cpu // 2).to(torch.int32)
+            return encoded
+        else:
+            pass
+
         if batch_size > chunk:
             hs = []
             for start in range(0, batch_size, chunk):
