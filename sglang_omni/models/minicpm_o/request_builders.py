@@ -279,10 +279,6 @@ def build_sglang_thinker_request(
         req=req,
     )
     data.return_logprob = bool(params.get("return_logprob"))
-    # note (MayDomine): The text pipeline reads logprobs off the request itself, so the
-    # top-k count has to travel with it rather than stop at the pipeline flag.
-    req.return_logprob = data.return_logprob
-    req.top_logprobs_num = int(params.get("top_logprobs") or 0) if req.return_logprob else 0
     return data
 
 
