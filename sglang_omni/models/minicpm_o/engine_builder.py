@@ -168,13 +168,15 @@ class MiniCPMOThinkerEngineBuilder(SGLangGenerationEngineBuilder):
         return MiniCPMOThinkerModelRunner(model_worker, output_proc)
 
     def make_adapters(self, model: MiniCPMOThinkerForCausalLM) -> tuple[None, None]:
-        if is_qwen3_5_moe_backbone(model.root_config):
+        hybrid = is_qwen3_5_moe_backbone(model.root_config)
+        if hybrid and self.window.sliding_window_mode != "off":
             # note (MayDomine): The hybrid thinker keeps its history in recurrent state rather than
             # in KV rows the window could shift, and its partial rotary cannot express that shift.
             raise NotImplementedError(
                 "MiniCPM-o 5 duplex needs a session adapter that rebuilds recurrent state after a "
                 "history cut; the sliding-window key shift the 4.5 adapter performs does not apply "
-                "to the hybrid backbone"
+                "to the hybrid backbone. Serve with window.sliding_window_mode=off to keep every "
+                "unit until the context fills."
             )
         else:
             pass
@@ -182,7 +184,9 @@ class MiniCPMOThinkerEngineBuilder(SGLangGenerationEngineBuilder):
             self.tokenizer,
             model.config.vocab_size,
             window=self.window,
-            rotary_embedding=model.model.layers[0].self_attn.rotary_emb,
+            rotary_embedding=(
+                None if hybrid else model.model.layers[0].self_attn.rotary_emb
+            ),
             random_seed=self.random_seed,
             is_draft_enabled=self.is_draft_enabled,
         )

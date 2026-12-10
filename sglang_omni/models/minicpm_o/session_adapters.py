@@ -126,18 +126,23 @@ class ThinkerAdapter(ARSessionAdapter):
         vocab_size: int,
         *,
         window: MiniCPMODuplexWindow,
-        rotary_embedding: RotaryEmbedding,
+        rotary_embedding: RotaryEmbedding | None,
         random_seed: int,
         is_draft_enabled: bool,
     ) -> None:
-        assert (
-            rotary_embedding.is_neox_style
-            and rotary_embedding.rotary_dim == rotary_embedding.head_size
-        ), "the thinker window shifts keys with full-width neox RoPE"
+        # note (MayDomine): a hybrid backbone serves the window off, so no key shift
+        # ever runs and the full-width neox requirement does not apply.
+        if window.sliding_window_mode == "off":
+            pass
+        else:
+            assert rotary_embedding is not None and (
+                rotary_embedding.is_neox_style
+                and rotary_embedding.rotary_dim == rotary_embedding.head_size
+            ), "the thinker window shifts keys with full-width neox RoPE"
         self.tokenizer: PreTrainedTokenizerBase = tokenizer
         self.vocab_size: int = vocab_size
         self.window: MiniCPMODuplexWindow = window
-        self.rotary_embedding: RotaryEmbedding = rotary_embedding
+        self.rotary_embedding: RotaryEmbedding | None = rotary_embedding
         self.random_seed: int = random_seed
         self.is_draft_enabled: bool = is_draft_enabled
         self.special: MiniCPMOSpecialTokenIds = resolve_special_token_ids(
