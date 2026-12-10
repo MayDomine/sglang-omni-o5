@@ -33,7 +33,11 @@ from sglang_omni.models.minicpm_o.components.preprocessor import MiniCPMOPreproc
 from sglang_omni.models.minicpm_o.components.token2wav.vocoder import (
     SpeakerReferenceEncoder,
 )
-from sglang_omni.models.minicpm_o.hf_config import register_minicpm_o_hf_config
+from sglang_omni.models.minicpm_o.hf_config import (
+    MiniCPMOConfig,
+    is_qwen3_5_moe_backbone,
+    register_minicpm_o_hf_config,
+)
 from sglang_omni.models.minicpm_o.merge import build_decode_result
 from sglang_omni.models.minicpm_o.native_config import (
     DUPLEX_PREFILL_CUDA_GRAPH_MAX_TOKENS,
@@ -383,6 +387,23 @@ def create_sglang_talker_executor_from_config(
         ),
     )
     overrides.setdefault("trust_remote_code", False)
+    # note (MayDomine): the talker backbone is a plain Llama, but a MiniCPM-o 5
+    # checkpoint's outer config reports the thinker's hybrid text backbone.
+    # SGLang keys its hybrid linear-attention backend on get_text_config(), so
+    # the talker engine would route Llama attention to the GDN backend.
+    # attention_bias=True makes MiniCPMOConfig.get_text_config() return the
+    # outer config, which is not a hybrid backbone class; the talker model
+    # builds its own LlamaConfig, so the override does not reach its weights.
+    checkpoint_dir = Path(model_path)
+    if checkpoint_dir.is_dir() and (checkpoint_dir / "config.json").is_file():
+        if is_qwen3_5_moe_backbone(
+            MiniCPMOConfig.from_pretrained(str(checkpoint_dir), local_files_only=True)
+        ):
+            overrides.setdefault("json_model_override_args", '{"attention_bias": true}')
+        else:
+            pass
+    else:
+        pass
     if session_mode:
         overrides.update(
             enable_streaming_session=True,
