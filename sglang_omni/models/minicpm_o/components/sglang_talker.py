@@ -62,9 +62,6 @@ class MiniCPMOTalkerForCausalLM(nn.Module):
         self.normalize_projected_hidden_type = str(
             cfg.get("normalize_projected_hidden_type", "l2_norm")
         )
-        # MiniCPM-o 5 conditions the talker on the merged text plus <|tts_bos|>
-        # alone; earlier checkpoints also embed <|tts_eos|> first.
-        self.condition_type = str(cfg.get("condition_type", ""))
         # note (MayDomine): the released checkpoints drop the speaker channel.
         self.num_spk_embs = int(cfg.get("num_spk_embs", 0) or 0)
         self.disable_spk_emb = bool(cfg.get("disable_spk_emb", False))
@@ -108,11 +105,11 @@ class MiniCPMOTalkerForCausalLM(nn.Module):
         self, tts_token_ids: torch.Tensor, tts_hidden: torch.Tensor
     ) -> torch.Tensor:
         """Return (T+boundary, hidden) condition embeddings, including boundary tokens."""
-        boundary_tokens = (
-            (self.audio_bos_token_id,)
-            if getattr(self, "condition_type", "") == "tokens_and_hidden_merge"
-            else (self.text_eos_token_id, self.audio_bos_token_id)
-        )
+        # note (MayDomine): the text end marker is part of the condition even when
+        # the checkpoint names the layout tokens_and_hidden_merge. Without it the
+        # MiniCPM-o 5 talker stops at the first clause and drops the sentence tail
+        # (measured by ASR against the thinker text).
+        boundary_tokens = (self.text_eos_token_id, self.audio_bos_token_id)
         return build_tts_condition(
             tts_token_ids,
             tts_hidden,

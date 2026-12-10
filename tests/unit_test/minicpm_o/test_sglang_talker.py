@@ -89,20 +89,6 @@ def test_condition_empty_span_is_boundary_only():
     torch.testing.assert_close(condition, boundary)
 
 
-def test_condition_tokens_and_hidden_merge_drops_text_eos():
-    model = bare_model()
-    model.condition_type = "tokens_and_hidden_merge"
-    tokens = torch.tensor([3, 7, 1], dtype=torch.long)
-    hidden = torch.randn(3, LLM_DIM)
-    condition = model.build_condition_embeddings(tokens, hidden)
-    ref = model.emb_text(tokens) + F.normalize(
-        model.projector_semantic(hidden), p=2, dim=-1
-    )
-    boundary = model.emb_text(torch.tensor([AUDIO_BOS]))
-    torch.testing.assert_close(condition, torch.cat([ref, boundary], dim=0))
-    assert condition.shape == (4, HIDDEN)
-
-
 def test_condition_length_mismatch_raises():
     model = bare_model()
     with pytest.raises(ValueError, match="length mismatch"):
