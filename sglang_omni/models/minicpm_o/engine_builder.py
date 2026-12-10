@@ -17,7 +17,10 @@ from sglang_omni.model_runner.model_worker import ModelWorker
 from sglang_omni.models.minicpm_o.components.sglang_thinker import (
     MiniCPMOThinkerForCausalLM,
 )
-from sglang_omni.models.minicpm_o.hf_config import register_minicpm_o_hf_config
+from sglang_omni.models.minicpm_o.hf_config import (
+    is_qwen3_5_moe_backbone,
+    register_minicpm_o_hf_config,
+)
 from sglang_omni.models.minicpm_o.native_config import (
     DEFAULT_WINDOW_SETTINGS,
     DUPLEX_PREFILL_CUDA_GRAPH_MAX_TOKENS,
@@ -135,6 +138,16 @@ class MiniCPMOThinkerEngineBuilder(SGLangGenerationEngineBuilder):
         return MiniCPMOThinkerModelRunner(model_worker, output_proc)
 
     def make_adapters(self, model: MiniCPMOThinkerForCausalLM) -> tuple[None, None]:
+        if is_qwen3_5_moe_backbone(model.root_config):
+            # note (MayDomine): The hybrid thinker keeps its history in recurrent state rather than
+            # in KV rows the window could shift, and its partial rotary cannot express that shift.
+            raise NotImplementedError(
+                "MiniCPM-o 5 duplex needs a session adapter that rebuilds recurrent state after a "
+                "history cut; the sliding-window key shift the 4.5 adapter performs does not apply "
+                "to the hybrid backbone"
+            )
+        else:
+            pass
         self.adapter = ThinkerAdapter(
             self.tokenizer,
             model.config.vocab_size,
@@ -161,7 +174,13 @@ class MiniCPMOThinkerEngineBuilder(SGLangGenerationEngineBuilder):
         model_config: ModelConfig,
     ) -> tuple[OmniScheduler, MiniCPMOThinkerModelRunner]:
         self.random_seed = resolved_view(server_args).random_seed
-        check_window_kv_cache(self.window, token_to_kv_pool_allocator.get_kvcache())
+        if is_qwen3_5_moe_backbone(model.root_config):
+            # note (MayDomine): A hybrid cache carries recurrent state beside attention KV, and a
+            # history cut rebuilds that state instead of moving token rows, so the window's
+            # in-place requirement does not describe this pool.
+            pass
+        else:
+            check_window_kv_cache(self.window, token_to_kv_pool_allocator.get_kvcache())
         output_proc = SGLangOutputProcessor(capture_hidden=True)
         return super().build_runtime(
             model_worker=model_worker,

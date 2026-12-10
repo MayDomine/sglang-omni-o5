@@ -7,14 +7,20 @@ from collections.abc import Iterable, Iterator
 
 import torch
 import torch.nn as nn
+from sglang.srt.configs.qwen3_5 import Qwen3_5MoeTextConfig
 from sglang.srt.layers.logits_processor import LogitsProcessorOutput
 from sglang.srt.layers.quantization.base_config import QuantizationConfig
 from sglang.srt.model_executor.forward_batch_info import ForwardBatch
 from sglang.srt.models.qwen3 import Qwen3ForCausalLM
+from sglang.srt.models.qwen3_5 import Qwen3_5MoeForCausalLM
 from sglang.srt.runtime_context import get_schedule, max_prefill_buffer_tokens
 from transformers import PretrainedConfig
 
-from sglang_omni.models.minicpm_o.hf_config import derive_text_config
+from sglang_omni.models.minicpm_o.hf_config import (
+    derive_text_config,
+    is_qwen3_5_moe_backbone,
+    text_config_dict,
+)
 
 # note (0xtoward): rows kept for the talker: every running request's verify block, or one prefill chunk.
 SPECULATIVE_HIDDEN_ROWS = 8192
@@ -39,12 +45,20 @@ class MiniCPMOThinkerForCausalLM(nn.Module):
     ) -> None:
         super().__init__()
         self.root_config = config
-        self.config = derive_text_config(config)
-        self.language_model = Qwen3ForCausalLM(
-            self.config,
-            quant_config,
-            prefix=prefix,
-        )
+        if is_qwen3_5_moe_backbone(config):
+            self.config = Qwen3_5MoeTextConfig(**text_config_dict(config))
+            self.language_model = Qwen3_5MoeForCausalLM(
+                self.config,
+                quant_config,
+                prefix=prefix,
+            )
+        else:
+            self.config = derive_text_config(config)
+            self.language_model = Qwen3ForCausalLM(
+                self.config,
+                quant_config,
+                prefix=prefix,
+            )
         self.speculative_hidden_rows: torch.Tensor | None = None
         self.prefill_hidden_rows: torch.Tensor | None = None
         self.capture_hidden_for_talker: bool = False
