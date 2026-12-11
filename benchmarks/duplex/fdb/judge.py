@@ -274,7 +274,17 @@ def write_report(
     scores = repeat_dir / "scores"
     log("== Summarize timing, ASR coverage and behavior")
     is_summary_ok = run_command(
-        reference_command(settings, "summarize", *tree_arguments, "--out", str(scores))
+        reference_command(
+            settings,
+            "summarize",
+            *tree_arguments,
+            "--judge",
+            settings.judge_model,
+            "--judge-prompt-variant",
+            settings.judge_prompt_variant,
+            "--out",
+            str(scores),
+        )
     )
     semantic_summary = repeat_dir / "semantic-qwen" / "summary.json"
     semantic_arguments = (

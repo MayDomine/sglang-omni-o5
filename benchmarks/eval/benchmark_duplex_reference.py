@@ -104,6 +104,14 @@ def build_parser() -> argparse.ArgumentParser:
     judge.add_argument("--timeout-s", type=float, default=120.0)
     judge.add_argument("--retry-sleep-s", type=float, default=5.0)
     summarize = commands.add_parser("summarize", parents=[common])
+    summarize.add_argument(
+        "--judge", default=JUDGE_MODEL, help="Judge model the results used"
+    )
+    summarize.add_argument(
+        "--judge-prompt-variant",
+        default="legacy",
+        help="Behavior instruction variant used by the judge phase",
+    )
     summarize.add_argument("--bootstrap", type=int, default=2000)
     summarize.add_argument("--seed", type=int, default=20260925)
     work_commands = [asr, timing, judge]
@@ -237,7 +245,7 @@ def main(argv: list[str] | None = None) -> int:
         pass
     paths = verify_reference(args.reference_source)
     if (
-        args.phase in ("prepare-judge", "judge")
+        args.phase in ("prepare-judge", "judge", "summarize")
         and args.judge_prompt_variant != "legacy"
     ):
         paths["instruction"] = prompt_variant_path(

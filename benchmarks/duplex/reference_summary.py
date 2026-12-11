@@ -12,7 +12,11 @@ from pathlib import Path
 
 from pydantic import JsonValue
 
-from benchmarks.duplex.reference_behavior import behavior_units, build_request
+from benchmarks.duplex.reference_behavior import (
+    behavior_units,
+    build_request,
+    requested_judge_model,
+)
 from benchmarks.duplex.reference_core import (
     C_LABELS,
     EVENT_SELECTION_RULE,
@@ -315,7 +319,9 @@ def summarize_behavior(
 def run_summarize(
     args: Namespace, engines: list[Engine], paths: dict[str, Path]
 ) -> dict[str, JsonValue]:
-    official = load_official_behavior(paths["behavior"], paths["instruction"])
+    official = load_official_behavior(
+        paths["behavior"], paths["instruction"], requested_judge_model(args)
+    )
     summary = {
         "generated_at": utc_now(),
         "reference_revision": REFERENCE_REVISION,
