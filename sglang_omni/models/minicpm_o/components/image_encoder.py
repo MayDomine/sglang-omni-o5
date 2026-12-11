@@ -44,6 +44,23 @@ def vision_config_object(config: PretrainedConfig) -> PretrainedConfig:
     return vision_config
 
 
+def canvas_merge_grid(downsample_mode: str, tgt_sizes: torch.Tensor) -> torch.Tensor:
+    """The patch grid the final 2x2 merge consumes for one downsample mode.
+
+    4x keeps the tower's full grid and merges once, so the image yields
+    patches / 4 tokens. 16x already merged once inside the tower, so the grid
+    it hands over is half and the final merge reaches patches / 16.
+    """
+    if downsample_mode == "4x":
+        return tgt_sizes
+    elif downsample_mode == "16x":
+        return tgt_sizes // 2
+    else:
+        raise ValueError(
+            f"downsample_mode must be '16x' or '4x', got {downsample_mode!r}"
+        )
+
+
 def init_sglang_tp() -> None:
     """Reuse a TP=1 context or initialize one for standalone vision encoding."""
     import os
@@ -138,14 +155,26 @@ def load_srt_weights(module: nn.Module, weights: dict[str, torch.Tensor]) -> Non
 class MiniCPMOImageEncoder(nn.Module):
     """Encode variable-resolution image slices into fixed-length embeddings."""
 
+    # Partially constructed instances (tests build them without __init__) keep the
+    # checkpoint default.
+    downsample_mode = "16x"
+
     def __init__(
         self,
         model_path: str,
         *,
         device: str = "cuda",
         dtype: str | torch.dtype | None = None,
+        downsample_mode: str = "16x",
     ) -> None:
         super().__init__()
+        if downsample_mode not in ("16x", "4x"):
+            raise ValueError(
+                f"downsample_mode must be '16x' or '4x', got {downsample_mode!r}"
+            )
+        else:
+            pass
+        self.downsample_mode = downsample_mode
         torch_dtype = resolve_dtype(dtype)
         model_dir = str(resolve_model_path(model_path))
         config = MiniCPMOConfig.from_pretrained(model_dir)
@@ -172,19 +201,23 @@ class MiniCPMOImageEncoder(nn.Module):
         if self.emits_canvas_grid:
             # note (MayDomine): The hybrid tower merges patches inside the stack and finishes
             # with a plain 2x2 downsample, so it has no perceiver resampler to load.
-            self.canvas_block = WindowMergeBlock(vision_config)
-            load_srt_weights(
-                self.canvas_block,
-                load_weights_by_prefix(model_dir, prefix=("vit_merger.",)),
-            )
-            self.canvas_merger = CanvasPatchMerger(
-                vision_config.hidden_size, embed_dim
-            )
+            # 4x skips the in-tower merger, mirroring the checkpoint's use_vit_merger=False
+            # path: one 2x2 merge at the end leaves four times as many tokens as 16x.
+            if self.downsample_mode == "16x":
+                self.canvas_block = WindowMergeBlock(vision_config)
+                load_srt_weights(
+                    self.canvas_block,
+                    load_weights_by_prefix(model_dir, prefix=("vit_merger.",)),
+                )
+                self.insert_layer_id = int(getattr(config, "insert_layer_id", 6))
+            else:
+                self.canvas_block = None
+                self.insert_layer_id = 0
+            self.canvas_merger = CanvasPatchMerger(vision_config.hidden_size, embed_dim)
             load_srt_weights(
                 self.canvas_merger,
                 load_weights_by_prefix(model_dir, prefix=("resampler.",)),
             )
-            self.insert_layer_id = int(getattr(config, "insert_layer_id", 6))
             self.resampler = None
         else:
             resampler = Resampler2_5(
@@ -252,7 +285,6 @@ class MiniCPMOImageEncoder(nn.Module):
         out[valid] = packed.squeeze(0)
         return out
 
-
     def run_canvas_vpm(
         self,
         pixel_values: torch.Tensor,
@@ -279,9 +311,9 @@ class MiniCPMOImageEncoder(nn.Module):
             self.insert_layer_id,
         )
         packed = self.vpm.post_layernorm(packed)
-        merged_sizes = device_sizes // 2
+        merge_sizes = canvas_merge_grid(self.downsample_mode, device_sizes)
         rows, _ = merge_window_patches(
-            packed, merged_sizes, image_patch_offsets(merged_sizes)
+            packed, merge_sizes, image_patch_offsets(merge_sizes)
         )
         return self.canvas_merger(rows)
 
@@ -321,7 +353,9 @@ class MiniCPMOImageEncoder(nn.Module):
         )
 
         chunk = self.vision_batch_size
-        if self.canvas_block is not None:
+        # note (MayDomine): 4x has no in-tower block but still uses the hybrid
+        # canvas path, so the emitted grid decides the branch, not the block.
+        if self.canvas_block is not None or self.emits_canvas_grid:
             pieces = []
             for start in range(0, batch_size, chunk):
                 end = start + chunk
@@ -336,7 +370,11 @@ class MiniCPMOImageEncoder(nn.Module):
             image_embeds = torch.cat(pieces, dim=0)
             encoded = {"image_embeds": image_embeds}
             if self.emits_canvas_grid:
-                encoded["tgt_sizes"] = (tgt_sizes_cpu // 2).to(torch.int32)
+                # note (MayDomine): Report the grid the tower left, before the
+                # final merge: full for 4x, halved for 16x.
+                encoded["tgt_sizes"] = canvas_merge_grid(
+                    self.downsample_mode, tgt_sizes_cpu
+                ).to(torch.int32)
             return encoded
         else:
             pass

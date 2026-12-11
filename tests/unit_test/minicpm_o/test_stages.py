@@ -106,6 +106,7 @@ def test_preprocessing_executor_uses_the_encoder_cache(
             speech_enabled: bool = False,
             device: torch.device = torch.device("cpu"),
             video_decode_threads: int,
+            downsample_mode: str = "16x",
             image_cache: StageOutputCache[dict[str, torch.Tensor]] | None = None,
         ) -> None:
             created_image_caches.append(image_cache)

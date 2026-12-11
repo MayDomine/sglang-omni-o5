@@ -103,6 +103,7 @@ def create_preprocessing_executor(
     gpu_id: int | None = None,
     max_concurrency: int,
     video_decode_threads: int | None = None,
+    downsample_mode: str = "16x",
 ) -> (
     SimpleScheduler[StagePayload, StagePayload]
     | ThreadedSimpleScheduler[StagePayload, StagePayload]
@@ -117,6 +118,7 @@ def create_preprocessing_executor(
         speech_enabled=speech_enabled,
         device=resolve_concrete_device(device, gpu_id),
         video_decode_threads=video_decode_threads,
+        downsample_mode=downsample_mode,
         image_cache=encoder_output_cache(IMAGE_STAGE),
     )
 
@@ -263,9 +265,13 @@ def create_image_encoder_executor(
     device: str | None = None,
     gpu_id: int | None = None,
     dtype: str | None = None,
+    downsample_mode: str = "16x",
 ) -> SimpleScheduler[StagePayload, StagePayload]:
     encoder = MiniCPMOImageEncoder(
-        model_path, device=str(resolve_concrete_device(device, gpu_id)), dtype=dtype
+        model_path,
+        device=str(resolve_concrete_device(device, gpu_id)),
+        dtype=dtype,
+        downsample_mode=downsample_mode,
     )
     return create_encoder_executor(
         encoder,

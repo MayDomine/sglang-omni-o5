@@ -98,6 +98,9 @@ def tts_read_prompt(text: str, language: str | None) -> str:
 class MiniCPMOPreprocessor:
     # Shared with the image encoder stage, so a warm request can skip pixel work.
     image_cache: StageOutputCache[dict[str, torch.Tensor]] | None = None
+    # Partially constructed instances (tests build them without __init__) keep the
+    # checkpoint default.
+    downsample_mode = "16x"
 
     def __init__(
         self,
@@ -106,10 +109,18 @@ class MiniCPMOPreprocessor:
         speech_enabled: bool = False,
         device: torch.device = torch.device("cpu"),
         video_decode_threads: int,
+        downsample_mode: str = "16x",
         image_cache: StageOutputCache[dict[str, torch.Tensor]] | None = None,
     ) -> None:
+        if downsample_mode not in ("16x", "4x"):
+            raise ValueError(
+                f"downsample_mode must be '16x' or '4x', got {downsample_mode!r}"
+            )
+        else:
+            pass
         local_model_directory = str(resolve_model_path(model_path))
         self.video_decode_threads = video_decode_threads
+        self.downsample_mode = downsample_mode
         self.tokenizer = AutoTokenizer.from_pretrained(
             local_model_directory, trust_remote_code=True
         )
@@ -475,7 +486,7 @@ class MiniCPMOPreprocessor:
         if image_cache_key is not None:
             image_processing_policy = (
                 "video-v1" if processor_video_options else "default-v1"
-            )
+            ) + f"|downsample={self.downsample_mode}"
             image_cache_key = f"{image_cache_key}|policy={image_processing_policy}"
         else:
             pass
@@ -535,6 +546,7 @@ class MiniCPMOPreprocessor:
             images=[images] if images else None,
             audios=[audios] if audios else None,
             return_tensors="pt",
+            downsample_mode=self.downsample_mode,
             **processor_video_options,
         )
 

@@ -17,6 +17,21 @@ RESAMPLE_PRECISION_BITS = 22
 RESAMPLE_BLOCK_SIZE = 256
 
 
+def token_divisor_for(downsample_mode: str | None, default: str = "16x") -> int:
+    """Patches per visual token: 4 for 4x, 16 for 16x.
+
+    The prompt expands each image placeholder with this divisor, so it must match
+    the encoder's merge factor or the placeholders and embeddings disagree.
+    """
+    mode = downsample_mode or default
+    if mode == "4x":
+        return 4
+    elif mode == "16x":
+        return 16
+    else:
+        raise ValueError(f"downsample_mode must be '16x' or '4x', got {mode!r}")
+
+
 class SliceGeometry(Protocol):
     max_slice_nums: int
     scale_resolution: int
@@ -345,7 +360,7 @@ class CUDAImageProcessor:
         geometry = self.geometry
         slice_limit = processor_slice_limit(geometry, max_slice_nums, return_tensors)
         mode = downsample_mode or getattr(geometry, "downsample_mode", "16x")
-        token_divisor = 4 if mode == "4x" else 16
+        token_divisor = token_divisor_for(mode)
         pixel_batches: list[list[torch.Tensor]] = []
         size_batches: list[list[tuple[int, int]]] = []
         target_batches: list[torch.Tensor] = []
