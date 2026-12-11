@@ -50,6 +50,9 @@ class MiniCPMOThinkerSessionState:
     reply_units: list[ReplyUnit] = field(default_factory=list)
     is_latest_reply_ended: bool = False
     units_since_last_spoken: int = 0
+    # note (MayDomine): P(speak | listen, speak) at this unit's decision position,
+    # when binary mode or log_prob computed it; None leaves the legacy path silent.
+    speak_probability: float | None = None
     # note (ruoyu): After a cut names a unit the client never heard, the next unit keeps this many native tokens and refills the dropped units with these ids and spans before its own.
     kept_token_count: int | None = None
     refill_token_ids: list[int] = field(default_factory=list)

@@ -86,6 +86,44 @@ def sample_rows(
         return token_ids
 
 
+def listen_speak_probability(
+    logits: torch.Tensor, special_tokens: MiniCPMOSpecialTokenIds
+) -> torch.Tensor:
+    """P(speak | listen, speak) for a (rows, vocab) batch, from the raw decision logits."""
+    pair = torch.stack(
+        [
+            logits[:, special_tokens.listen],
+            logits[:, special_tokens.speak],
+        ],
+        dim=-1,
+    ).float()
+    return torch.softmax(pair, dim=-1)[:, 1]
+
+
+def commit_candidate_token(
+    thinker_state: MiniCPMOThinkerSessionState,
+    candidate_token_id: int,
+    special_tokens: MiniCPMOSpecialTokenIds,
+) -> int:
+    """Record a sampled token and return the token the session emits for it."""
+    sampling = thinker_state.sampling
+    # note (Junnan Li): History retains controls before the mid-turn listen rewrite.
+    history = thinker_state.generated_history
+    history.append(candidate_token_id)
+    del history[: -sampling.repetition_window_size]
+    if candidate_token_id == special_tokens.listen and not thinker_state.is_turn_ended:
+        candidate_token_id = special_tokens.tts_bos
+    else:
+        pass
+    if candidate_token_id == special_tokens.turn_eos:
+        thinker_state.is_turn_ended = True
+    elif candidate_token_id not in special_tokens.chunk_terminators:
+        thinker_state.is_turn_ended = False
+    else:
+        pass
+    return candidate_token_id
+
+
 def duplex_sample_batch(
     logits: torch.Tensor,
     thinker_states: list[MiniCPMOThinkerSessionState],
@@ -116,9 +154,77 @@ def duplex_sample_batch(
     else:
         pass
 
+    # note (MayDomine): The binary head decides at the first position only, from the
+    # pair's raw logits; text sampling below keeps the legacy distribution.
+    binary_rows = [
+        row
+        for row in undecided_rows
+        if generation_steps[row] == 0
+        and thinker_states[row].sampling.listen_speak_decision_mode == "binary"
+    ]
+    if binary_rows:
+        binary_probabilities = listen_speak_probability(
+            logits[torch.tensor(binary_rows, dtype=torch.long, device=device)],
+            special_tokens,
+        )
+        for position, row in enumerate(binary_rows):
+            thinker_state = thinker_states[row]
+            probability = float(binary_probabilities[position])
+            thinker_state.speak_probability = probability
+            if not thinker_state.is_turn_ended:
+                # note (MayDomine): A turn already speaking cannot listen mid-unit.
+                candidate_token_id = special_tokens.speak
+            else:
+                candidate_token_id = (
+                    special_tokens.speak
+                    if probability > thinker_state.sampling.speak_threshold
+                    else special_tokens.listen
+                )
+            decided_token_ids[row] = commit_candidate_token(
+                thinker_state, candidate_token_id, special_tokens
+            )
+        binary_row_set = set(binary_rows)
+        undecided_rows = [row for row in undecided_rows if row not in binary_row_set]
+        if not undecided_rows:
+            return [decided_token_ids[row] for row in range(len(thinker_states))]
+        else:
+            pass
+    else:
+        pass
+
+    # note (MayDomine): log_prob reports the decision margin on the legacy path too.
+    probability_rows = [
+        row
+        for row in undecided_rows
+        if generation_steps[row] == 0 and thinker_states[row].sampling.log_prob
+    ]
+    if probability_rows:
+        probabilities = listen_speak_probability(
+            logits[torch.tensor(probability_rows, dtype=torch.long, device=device)],
+            special_tokens,
+        )
+        for position, row in enumerate(probability_rows):
+            thinker_states[row].speak_probability = float(probabilities[position])
+    else:
+        pass
+
     undecided_logits = logits[
         torch.tensor(undecided_rows, dtype=torch.long, device=device)
     ].float()
+    # note (MayDomine): strict_unit removes the chunk_eos pre-sample at the decision
+    # position, which training never labels with <|chunk_eos|>.
+    disable_presample_rows = [
+        position
+        for position, row in enumerate(undecided_rows)
+        if generation_steps[row] == 0 and thinker_states[row].sampling.strict_unit
+    ]
+    if disable_presample_rows:
+        undecided_logits[
+            torch.tensor(disable_presample_rows, dtype=torch.long, device=device),
+            special_tokens.chunk_eos,
+        ] = -torch.inf
+    else:
+        pass
     vocab_size = undecided_logits.shape[-1]
 
     def stage_noise(rows: list[int], stage_index: int) -> torch.Tensor:
@@ -168,6 +274,21 @@ def duplex_sample_batch(
         torch.tensor(second_stage_positions, dtype=torch.long, device=device)
     ]
     second_stage_logits[:, forbidden_token_index] = -torch.inf
+    if any(state.sampling.strict_unit for state in second_stage_states):
+        # note (MayDomine): Outside the decision position, training never places
+        # <|listen|> or <|speak|>; only the decision position may choose them.
+        for position, candidate_position in enumerate(second_stage_positions):
+            row = undecided_rows[candidate_position]
+            if generation_steps[row] == 0:
+                continue
+            elif second_stage_states[position].sampling.strict_unit:
+                second_stage_logits[
+                    position, [special_tokens.listen, special_tokens.speak]
+                ] = -torch.inf
+            else:
+                pass
+    else:
+        pass
     apply_repetition_penalty(second_stage_logits, second_stage_states)
 
     listen_scales = [state.sampling.listen_prob_scale for state in second_stage_states]
@@ -191,26 +312,10 @@ def duplex_sample_batch(
     for candidate_position, candidate_token_id in zip(
         second_stage_positions, candidate_token_ids, strict=True
     ):
-        thinker_state = thinker_states[undecided_rows[candidate_position]]
-        sampling = thinker_state.sampling
-        # note (Junnan Li): History retains controls before the mid-turn listen rewrite.
-        history = thinker_state.generated_history
-        history.append(candidate_token_id)
-        del history[: -sampling.repetition_window_size]
-        if (
-            candidate_token_id == special_tokens.listen
-            and not thinker_state.is_turn_ended
-        ):
-            candidate_token_id = special_tokens.tts_bos
-        else:
-            pass
-        if candidate_token_id == special_tokens.turn_eos:
-            thinker_state.is_turn_ended = True
-        elif candidate_token_id not in special_tokens.chunk_terminators:
-            thinker_state.is_turn_ended = False
-        else:
-            pass
-        decided_token_ids[undecided_rows[candidate_position]] = candidate_token_id
+        row = undecided_rows[candidate_position]
+        decided_token_ids[row] = commit_candidate_token(
+            thinker_states[row], candidate_token_id, special_tokens
+        )
     return [decided_token_ids[row] for row in range(len(thinker_states))]
 
 

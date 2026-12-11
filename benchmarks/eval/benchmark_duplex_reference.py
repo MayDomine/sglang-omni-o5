@@ -10,11 +10,11 @@ from pathlib import Path
 from benchmarks.duplex.reference_asr import run_asr
 from benchmarks.duplex.reference_behavior import run_judge, run_prepare_judge
 from benchmarks.duplex.reference_capture import TraceFormat
-from benchmarks.duplex.reference_core import Engine, HashCache
+from benchmarks.duplex.reference_core import JUDGE_MODEL, Engine, HashCache
 from benchmarks.duplex.reference_custom_judge import run_custom
 from benchmarks.duplex.reference_export import export_runs
 from benchmarks.duplex.reference_report import render_report
-from benchmarks.duplex.reference_source import verify_reference
+from benchmarks.duplex.reference_source import prompt_variant_path, verify_reference
 from benchmarks.duplex.reference_summary import run_summarize
 from benchmarks.duplex.reference_timing import run_timing
 
@@ -85,9 +85,20 @@ def build_parser() -> argparse.ArgumentParser:
     timing.add_argument(
         "--audio-loader", choices=("auto", "official", "soundfile"), default="auto"
     )
-    commands.add_parser("prepare-judge", parents=[common])
+    prepare_judge = commands.add_parser("prepare-judge", parents=[common])
+    prepare_judge.add_argument("--judge", default=JUDGE_MODEL, help="Judge model name")
+    prepare_judge.add_argument(
+        "--judge-prompt-variant",
+        default="legacy",
+        help="Behavior instruction variant: legacy or a behavior_<variant>.txt beside it",
+    )
     judge = commands.add_parser("judge", parents=[common])
-    judge.add_argument("--judge", required=True)
+    judge.add_argument("--judge", default=JUDGE_MODEL)
+    judge.add_argument(
+        "--judge-prompt-variant",
+        default="legacy",
+        help="Behavior instruction variant: legacy or a behavior_<variant>.txt beside it",
+    )
     judge.add_argument("--api-key-env", default="OPENAI_API_KEY")
     judge.add_argument("--base-url", help="Configured OpenAI-compatible endpoint")
     judge.add_argument("--timeout-s", type=float, default=120.0)
@@ -225,6 +236,15 @@ def main(argv: list[str] | None = None) -> int:
     else:
         pass
     paths = verify_reference(args.reference_source)
+    if (
+        args.phase in ("prepare-judge", "judge")
+        and args.judge_prompt_variant != "legacy"
+    ):
+        paths["instruction"] = prompt_variant_path(
+            args.reference_source, args.judge_prompt_variant
+        )
+    else:
+        pass
     args.out.mkdir(parents=True, exist_ok=True)
     engines = open_engines(args)
     hashes = HashCache(args.out / "hash-cache.json")

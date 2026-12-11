@@ -151,6 +151,10 @@ class SamplingConfig(TypedDict, total=False):
     force_listen_count: Annotated[int, Field(ge=0)]
     max_new_tokens_per_unit: Annotated[int, Field(ge=1)]
     repetition_window_size: Annotated[int, Field(ge=1)]
+    listen_speak_decision_mode: Literal["legacy", "binary"]
+    speak_threshold: Annotated[float, Field(gt=0, lt=1)]
+    strict_unit: bool
+    log_prob: bool
     talker_temperature: Annotated[float, Field(ge=0, le=2)]
     talker_repetition_penalty: Annotated[float, Field(ge=1)]
     talker_top_k: Annotated[

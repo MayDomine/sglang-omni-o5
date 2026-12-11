@@ -11,7 +11,6 @@ from pathlib import Path
 
 from benchmarks.duplex.fdb.common import (
     CUSTOM_JUDGE_API_KEY_ENV,
-    GPT_JUDGE_MODEL,
     JUDGE_MODEL_ID,
     JUDGE_SERVED_MODEL,
     REPO_ROOT,
@@ -221,12 +220,26 @@ def judge_with_gpt(
         pass
     is_v15_ok = True
     if has_v15:
-        base_url = os.environ.get("OPENAI_BASE_URL")
+        base_url = settings.judge_api_url or os.environ.get("OPENAI_BASE_URL")
         base_url_arguments = ["--base-url", base_url] if base_url else []
+        variant_arguments = [
+            "--judge-prompt-variant",
+            settings.judge_prompt_variant,
+        ]
         scores_arguments = [*tree_arguments, "--out", str(repeat_dir / "scores")]
-        log(f"== v1.5 GPT judge ({GPT_JUDGE_MODEL}) -> {repeat_dir / 'scores'}")
+        log(
+            f"== v1.5 GPT judge ({settings.judge_model}, "
+            f"prompt {settings.judge_prompt_variant}) -> {repeat_dir / 'scores'}"
+        )
         is_prepare_ok = run_command(
-            reference_command(settings, "prepare-judge", *scores_arguments)
+            reference_command(
+                settings,
+                "prepare-judge",
+                *scores_arguments,
+                "--judge",
+                settings.judge_model,
+                *variant_arguments,
+            )
         )
         is_judge_ok = run_command(
             reference_command(
@@ -234,9 +247,10 @@ def judge_with_gpt(
                 "judge",
                 *scores_arguments,
                 "--judge",
-                GPT_JUDGE_MODEL,
+                settings.judge_model,
                 "--api-key-env",
                 "OPENAI_API_KEY",
+                *variant_arguments,
                 *base_url_arguments,
                 *retry_arguments,
             )

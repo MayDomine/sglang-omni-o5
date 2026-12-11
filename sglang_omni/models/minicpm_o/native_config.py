@@ -96,6 +96,20 @@ class MiniCPMODuplexSampling(BaseModel):
     force_listen_count: int = Field(default=3, ge=0)
     max_new_tokens_per_unit: int = Field(default=20, ge=1)
     repetition_window_size: int = Field(default=512, ge=1)
+    # note (MayDomine): Matches the reference LSDecisionConfig. Legacy keeps the
+    # historical full-vocabulary draw at the decision position; binary renormalises
+    # over {<|listen|>, <|speak|>} and compares against speak_threshold.
+    listen_speak_decision_mode: Literal["legacy", "binary"] = "legacy"
+    speak_threshold: float = Field(default=0.5, gt=0, lt=1)
+    # note (MayDomine): strict_unit disables the chunk_eos pre-sample at the
+    # decision position and keeps <|listen|>/<|speak|> reachable there only.
+    strict_unit: bool = False
+    # note (MayDomine): log the decision probability so a threshold can be swept
+    # offline; binary computes it regardless because the decision needs it.
+    log_prob: bool = False
+    # TODO: DUPLEX_SLOT_PROTOCOL has no counterpart in this pipeline. The reference
+    # force-feeds slot boundary tokens and masks them from sampling; that span
+    # protocol is not carried here, so the slot variant stays unimplemented.
     talker_temperature: float = Field(default=0.8, ge=0, le=2)
     talker_repetition_penalty: float = Field(default=1.05, ge=1)
 

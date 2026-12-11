@@ -306,6 +306,9 @@ class ThinkerAdapter(ARSessionAdapter):
         payload: StagePayload,
     ) -> DuplexUnitRequestData:
         state = self.states[session_identity]
+        # note (MayDomine): Each unit decides once; a stale probability would describe
+        # the previous unit when this one does not compute one.
+        state.speak_probability = None
         plan: PerceptionStepPlan = payload.data
         silence_unit_plan = plan.get("silence_unit_plan")
         if silence_unit_plan is not None:
@@ -632,6 +635,12 @@ class ThinkerAdapter(ARSessionAdapter):
             hears_user=data.hears_user,
             delegates=tasks,
         )
+        if state.speak_probability is not None:
+            # note (MayDomine): Reported when binary or log_prob computed it, so a
+            # threshold can be swept offline; absent on the untouched legacy path.
+            data.stage_payload.data["speak_probability"] = state.speak_probability
+        else:
+            pass
         return data.stage_payload
 
     def split_delegates(

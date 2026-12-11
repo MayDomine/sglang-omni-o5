@@ -89,7 +89,7 @@ def build_request(official: ReferenceBehavior, sample: Path) -> dict[str, JsonVa
             {
                 "body": body,
                 "seeds": seeds,
-                "instruction_sha256": REFERENCE_FILES["instruction"][1],
+                "instruction_sha256": official.instruction_sha256,
                 "eval_behavior_sha256": REFERENCE_FILES["behavior"][1],
             }
         ),
@@ -139,10 +139,16 @@ def behavior_units(engine: Engine, only: list[str]) -> tuple[list[str], dict[str
     return ready, blocked
 
 
+def requested_judge_model(args: Namespace) -> str:
+    """The model a judge phase was asked for, defaulting to the pinned judge."""
+    return getattr(args, "judge", None) or JUDGE_MODEL
+
+
 def run_prepare_judge(
     args: Namespace, engines: list[Engine], paths: dict[str, Path]
 ) -> Counter[str]:
-    official = load_official_behavior(paths["behavior"], paths["instruction"])
+    model = requested_judge_model(args)
+    official = load_official_behavior(paths["behavior"], paths["instruction"], model)
     counts: Counter[str] = Counter()
     for engine in engines:
         ready, blocked = behavior_units(engine, args.only)
@@ -165,7 +171,7 @@ def run_prepare_judge(
             atomic_write_json(path, {**request, "prepared_at": utc_now()})
             counts["prepared"] += 1
     record_identity(
-        args.out, "prepare-judge", {"judge_model": JUDGE_MODEL, "counts": dict(counts)}
+        args.out, "prepare-judge", {"judge_model": model, "counts": dict(counts)}
     )
     return counts
 
@@ -258,13 +264,9 @@ def run_judge(
     transport: JudgeTransport | None = None,
     sleep: Sleep = time.sleep,
 ) -> Counter[str]:
-    if args.judge != JUDGE_MODEL:
-        raise SystemExit(
-            f"--judge must be exactly {JUDGE_MODEL}; other judges are a separate experiment"
-        )
-    else:
-        pass
-    official = load_official_behavior(paths["behavior"], paths["instruction"])
+    official = load_official_behavior(
+        paths["behavior"], paths["instruction"], requested_judge_model(args)
+    )
     pending_requests, counts = [], Counter()
     for engine in engines:
         _, blocked = behavior_units(engine, args.only)
@@ -323,7 +325,7 @@ def run_judge(
             args.out,
             "judge",
             {
-                "judge_model": JUDGE_MODEL,
+                "judge_model": official.model,
                 "max_attempts": JUDGE_MAX_ATTEMPTS,
                 "retry_sleep_s": args.retry_sleep_s,
                 "timeout_s": args.timeout_s,

@@ -288,6 +288,30 @@ def test_behavior_request_bytes_match_official_template(tmp_path):
         reference_behavior.build_request(official, tmp_path)["request_hash"]
         != request["request_hash"]
     )
+    other = reference_source.load_official_behavior(
+        paths["behavior"], paths["instruction"], model="gpt-5.6-sol"
+    )
+    other_request = reference_behavior.build_request(other, tmp_path)
+    assert other_request["body"]["model"] == "gpt-5.6-sol"
+    assert other_request["request_hash"] != request["request_hash"]
+
+
+def test_prompt_variant_path_resolves_behavior_files(tmp_path):
+    directory = tmp_path / "v1_v1.5/evaluation/instruction"
+    directory.mkdir(parents=True)
+    (directory / "behavior.txt").write_text("legacy")
+    (directory / "behavior_continuation_v2.txt").write_text("v2")
+
+    assert (
+        reference_source.prompt_variant_path(tmp_path, "legacy")
+        == directory / "behavior.txt"
+    )
+    assert (
+        reference_source.prompt_variant_path(tmp_path, "continuation_v2")
+        == directory / "behavior_continuation_v2.txt"
+    )
+    with pytest.raises(SystemExit, match="unknown judge prompt variant"):
+        reference_source.prompt_variant_path(tmp_path, "missing")
 
 
 @pytest.fixture
@@ -486,13 +510,6 @@ def test_phases_end_to_end_resume_and_denominators(
     counts = reference_behavior.run_prepare_judge(args, engines, paths)
     assert counts == {"prepared": 3, "blocked_variant_ineligible": 1}
 
-    args, engines, paths, _ = cli(
-        "judge", tmp_path, trees, "--judge", "claude-opus-5-5"
-    )
-    with pytest.raises(SystemExit, match="exactly gpt-4o-2024-08-06"):
-        reference_behavior.run_judge(
-            args, engines, paths, transport=lambda b, s: pytest.fail("called")
-        )
     (out / "sgl/samples/background_speech/2/output.json").write_text(
         '{"text": "x", "chunks": []}'
     )

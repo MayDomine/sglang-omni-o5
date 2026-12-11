@@ -20,6 +20,7 @@ import argparse
 import shlex
 import signal
 import sys
+from dataclasses import replace
 from functools import partial
 from pathlib import Path
 from types import FrameType
@@ -175,6 +176,28 @@ def build_parser() -> argparse.ArgumentParser:
             help="Leave out the v1.5 semantic A/F/U judge, the judge step's "
             "slowest phase; the behavior labels and the report still run",
         )
+        judge_options = semantic_parser.add_argument_group(
+            "behavior judge",
+            "Override the pinned paper judge. The API key still comes from "
+            "OPENAI_API_KEY at run time.",
+        )
+        judge_options.add_argument(
+            "--fdb-judge-model",
+            metavar="MODEL",
+            help="Judge model name (default: $FDB_JUDGE_MODEL or the pinned judge)",
+        )
+        judge_options.add_argument(
+            "--fdb-judge-prompt-variant",
+            metavar="NAME",
+            help="Behavior prompt variant, such as continuation_v2 (default: "
+            "$FDB_JUDGE_PROMPT_VARIANT or legacy)",
+        )
+        judge_options.add_argument(
+            "--fdb-judge-api-url",
+            metavar="URL",
+            help="OpenAI-compatible judge endpoint (default: $FDB_JUDGE_API_URL "
+            "or $OPENAI_BASE_URL)",
+        )
     commands.add_parser(
         "aggregate",
         parents=[run_options],
@@ -287,6 +310,22 @@ def main() -> None:
     configure_logging(args.log_level)
     signal.signal(signal.SIGTERM, exit_on_sigterm)
     settings = load_settings(args.run_name)
+    judge_override = {
+        name: value
+        for name, value in (
+            ("judge_model", getattr(args, "fdb_judge_model", None)),
+            (
+                "judge_prompt_variant",
+                getattr(args, "fdb_judge_prompt_variant", None),
+            ),
+            ("judge_api_url", getattr(args, "fdb_judge_api_url", None)),
+        )
+        if value is not None
+    }
+    if judge_override:
+        settings = replace(settings, **judge_override)
+    else:
+        pass
     settings.apply_job_isolation()
     if args.command != "env":
         log(
