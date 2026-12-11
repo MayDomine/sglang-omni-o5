@@ -638,6 +638,9 @@ class ThinkerAdapter(ARSessionAdapter):
         if state.speak_probability is not None:
             # note (MayDomine): Reported when binary or log_prob computed it, so a
             # threshold can be swept offline; absent on the untouched legacy path.
+            # TODO: the realtime OutputConverter drops this key, so the value never
+            # reaches continuous.jsonl and a threshold cannot be swept from a
+            # recording yet. Forwarding it needs a output event field.
             data.stage_payload.data["speak_probability"] = state.speak_probability
         else:
             pass
