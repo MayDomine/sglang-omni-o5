@@ -42,3 +42,28 @@ def sampling_overrides(generation_config: Mapping[str, object]) -> dict:
         if value is not None:
             overrides[name] = value
     return overrides
+
+
+def duplex_sampling_defaults(config: object) -> dict[str, object]:
+    """The duplex sampler defaults a session inherits.
+
+    The class defaults apply unless ``sampling_from_generation_config`` asks for
+    the checkpoint's own ``generation_config.json`` values, which then replace
+    them. Fields the deployment config sets explicitly win over both, and a
+    session's ``session.update`` sampling still wins over this result. The flag is
+    off by default so the served behaviour stays the one the CI calibrates.
+    """
+    from .native_config import MiniCPMODuplexSampling
+
+    values: dict[str, object] = MiniCPMODuplexSampling().model_dump()
+    if getattr(config, "sampling_from_generation_config", False):
+        values.update(sampling_overrides(read_generation_config(config.model_path)))
+    else:
+        pass
+    values.update(
+        {
+            name: getattr(config.sampling, name)
+            for name in config.sampling.model_fields_set
+        }
+    )
+    return values

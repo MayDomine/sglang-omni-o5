@@ -7,7 +7,10 @@ import json
 from pathlib import Path
 
 from sglang_omni.models.minicpm_o import generation_defaults
-from sglang_omni.models.minicpm_o.native_config import MiniCPMODuplexSampling
+from sglang_omni.models.minicpm_o.native_config import (
+    MiniCPMODuplexPipelineConfig,
+    MiniCPMODuplexSampling,
+)
 
 # The values a 5.0 checkpoint ships; see generation_config.json in the model directory.
 CHECKPOINT_GENERATION_CONFIG = {
@@ -63,3 +66,49 @@ def test_assumed_values_track_the_duplex_sampler_defaults() -> None:
     defaults = MiniCPMODuplexSampling().model_dump()
     for name, value in generation_defaults.ASSUMED_DUPLEX_SAMPLING.items():
         assert defaults[name] == value
+
+
+def test_duplex_defaults_ignore_checkpoint_generation_config_by_default(
+    tmp_path: Path,
+) -> None:
+    model_dir = write_model_dir(tmp_path, CHECKPOINT_GENERATION_CONFIG)
+    config = MiniCPMODuplexPipelineConfig(model_path=str(model_dir))
+    values = generation_defaults.duplex_sampling_defaults(config)
+    assert config.sampling_from_generation_config is False
+    assert values["temperature"] == 0.7
+    assert values["top_p"] == 0.8
+    assert values["top_k"] == 20
+    assert values["greedy"] is False
+
+
+def test_duplex_defaults_use_checkpoint_generation_config_when_enabled(
+    tmp_path: Path,
+) -> None:
+    model_dir = write_model_dir(tmp_path, CHECKPOINT_GENERATION_CONFIG)
+    config = MiniCPMODuplexPipelineConfig(
+        model_path=str(model_dir), sampling_from_generation_config=True
+    )
+    values = generation_defaults.duplex_sampling_defaults(config)
+    assert values["temperature"] == 0.6
+    assert values["top_p"] == 0.95
+    assert values["top_k"] == 20
+    assert values["greedy"] is False
+    sampler = MiniCPMODuplexSampling.model_validate(values)
+    assert sampler.temperature == 0.6
+    assert sampler.top_p == 0.95
+    assert sampler.top_k == 20
+    assert sampler.listen_prob_scale == 1.0
+
+
+def test_duplex_defaults_keep_explicit_sampling_over_the_checkpoint(
+    tmp_path: Path,
+) -> None:
+    model_dir = write_model_dir(tmp_path, CHECKPOINT_GENERATION_CONFIG)
+    config = MiniCPMODuplexPipelineConfig(
+        model_path=str(model_dir),
+        sampling_from_generation_config=True,
+        sampling=MiniCPMODuplexSampling(temperature=0.5),
+    )
+    values = generation_defaults.duplex_sampling_defaults(config)
+    assert values["temperature"] == 0.5
+    assert values["top_p"] == 0.95

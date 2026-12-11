@@ -187,6 +187,8 @@ class MiniCPMODuplexPipelineConfig(PipelineConfig):
         default=DEFAULT_SPEECH_STATE_BYTES_PER_SESSION, ge=1
     )
     sampling: MiniCPMODuplexSampling = Field(default_factory=MiniCPMODuplexSampling)
+    sampling_from_generation_config: bool = False
+    "Read the checkpoint's generation_config.json sampling values instead of the class defaults; explicit sampling fields and session updates still win, off keeps the CI-calibrated behaviour."
     vision: MiniCPMODuplexVision = Field(default_factory=MiniCPMODuplexVision)
     speech: MiniCPMODuplexSpeech = Field(default_factory=MiniCPMODuplexSpeech)
     window: MiniCPMODuplexWindow = Field(default_factory=MiniCPMODuplexWindow)

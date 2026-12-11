@@ -23,6 +23,7 @@ from sglang_omni.models.minicpm_o.components.streaming_perception import (
     UNIT_SAMPLES,
     PerceptionStepPlan,
 )
+from sglang_omni.models.minicpm_o.generation_defaults import duplex_sampling_defaults
 from sglang_omni.models.minicpm_o.native_config import (
     MAX_DRAIN_UNITS,
     MiniCPMODuplexPipelineConfig,
@@ -1073,7 +1074,7 @@ def build_realtime_deployment(
                 params={
                     "instructions": session.get("instructions")
                     or "Streaming Omni Conversation.",
-                    **config.sampling.model_dump(),
+                    **duplex_sampling_defaults(config),
                     **session.get("sglang", {}).get("sampling", {}),
                     **{
                         field: reference.data
