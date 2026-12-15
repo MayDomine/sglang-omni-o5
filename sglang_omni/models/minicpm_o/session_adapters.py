@@ -75,6 +75,7 @@ from sglang_omni.serve.realtime.output import (
     ResponseStatus,
     TextDelta,
     TextFinished,
+    UnitDecision,
 )
 from sglang_omni.serve.realtime.types import (
     Capabilities,
@@ -131,12 +132,13 @@ class ThinkerAdapter(ARSessionAdapter):
         random_seed: int,
         is_draft_enabled: bool,
     ) -> None:
-        # note (MayDomine): a hybrid backbone serves the window off, so no key shift
-        # ever runs and the full-width neox requirement does not apply.
-        if window.sliding_window_mode == "off":
+        # note (MayDomine): a hybrid backbone passes no rotary embedding and
+        # rebuilds its recurrent state by re-prefilling after a cut, so the
+        # full-width neox requirement applies only to the dense key shift.
+        if rotary_embedding is None:
             pass
         else:
-            assert rotary_embedding is not None and (
+            assert (
                 rotary_embedding.is_neox_style
                 and rotary_embedding.rotary_dim == rotary_embedding.head_size
             ), "the thinker window shifts keys with full-width neox RoPE"
@@ -545,6 +547,9 @@ class ThinkerAdapter(ARSessionAdapter):
     def shift_key_positions(
         self, keys: torch.Tensor, distances: torch.Tensor
     ) -> torch.Tensor:
+        assert (
+            self.rotary_embedding is not None
+        ), "a hybrid thinker rebuilds history state by re-prefill, not by shifting keys"
         cosine, sine = (
             self.rotary_embedding.cos_sin_cache[distances]
             .to(torch.float32)
@@ -638,9 +643,8 @@ class ThinkerAdapter(ARSessionAdapter):
         if state.speak_probability is not None:
             # note (MayDomine): Reported when binary or log_prob computed it, so a
             # threshold can be swept offline; absent on the untouched legacy path.
-            # TODO: the realtime OutputConverter drops this key, so the value never
-            # reaches continuous.jsonl and a threshold cannot be swept from a
-            # recording yet. Forwarding it needs a output event field.
+            # The speech stage forwards it through the voice chunk to the
+            # realtime UnitDecision event (sglang.unit.decision) in recordings.
             data.stage_payload.data["speak_probability"] = state.speak_probability
         else:
             pass
@@ -907,6 +911,11 @@ class OutputConverter:
             reply.delivered_units[-1] = replace(
                 reply.delivered_units[-1], is_partial=False
             )
+        else:
+            pass
+        if value.get("speak_probability") is not None:
+            # note (MayDomine): Report the unit's decision probability as its own event, so a threshold can be swept from a recording whether or not the unit spoke.
+            events.append(UnitDecision(float(value["speak_probability"])))
         else:
             pass
         if value["end_of_turn"] or output.eos:

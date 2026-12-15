@@ -30,7 +30,7 @@ from sglang.srt.managers.scheduler_components.request_list import (
 from sglang.srt.mem_cache.allocator.swa import SWATokenToKVPoolAllocator
 from sglang.srt.mem_cache.allocator.token import TokenToKVPoolAllocator
 from sglang.srt.mem_cache.base_prefix_cache import MatchPrefixParams, MatchResult
-from sglang.srt.mem_cache.memory_pool import MHATokenToKVPool
+from sglang.srt.mem_cache.memory_pool import HybridReqToTokenPool, MHATokenToKVPool
 from sglang.srt.mem_cache.swa_memory_pool import SWAKVPool
 from sglang.srt.runtime_context import get_context
 from sglang.srt.sampling.sampling_params import SamplingParams
@@ -67,6 +67,7 @@ from sglang_omni.scheduling.sglang_backend.ar_session import (
     BridgeSession,
     SessionUnit,
 )
+from sglang_omni.scheduling.sglang_backend.history_cut import HistoryCut
 from sglang_omni.scheduling.sglang_backend.request_data import (
     EmbeddingSpan,
     SGLangARRequestData,
@@ -1670,6 +1671,77 @@ def test_ar_bridge_rewind_below_the_last_prompt_keeps_that_prefix_and_drops_the_
         session.committed_fill_len,
     ) == (kept_token_count, kept_token_count, kept_token_count)
     assert bridge.sessions[NATIVE_SESSION_ID].embedding_spans == [FIRST_UNIT_AUDIO_SPAN]
+
+
+def test_ar_bridge_hybrid_rewind_releases_the_slot_for_re_prefill() -> None:
+    """A hybrid rewind cannot truncate linear-attention state, so it releases the slot and its record, and the next unit re-prefills the kept history with its media spans."""
+    session, prompt_length = spoken_native_session()
+    record = ReqKvInfo(
+        req_pool_idx=0,
+        kv_committed_len=prompt_length + COMMITTED_PAST_PROMPT,
+        kv_allocated_len=prompt_length + ALLOCATED_PAST_PROMPT,
+    )
+    bridge, unit, payload = rewinding_bridge(
+        session,
+        record,
+        prompt_length,
+        [FIRST_UNIT_AUDIO_SPAN, SECOND_UNIT_AUDIO_SPAN],
+    )
+    bridge.bridge_scheduler.req_to_token_pool = Mock(spec=HybridReqToTokenPool)
+
+    assert bridge.prepare_unit(unit, payload) is False
+
+    bridge.bridge_scheduler.tree_cache.release_session.assert_called_once_with(
+        NATIVE_SESSION_ID
+    )
+    third = session.create_req(
+        tokenized_unit("unit-2", THIRD_UNIT_IDS), None, NATIVE_VOCAB_SIZE
+    )
+    assert third.to_finish is None
+    assert list(third.origin_input_ids) == [
+        *FIRST_UNIT_IDS,
+        *FIRST_UNIT_OUTPUT_IDS,
+        *SECOND_UNIT_IDS,
+        *THIRD_UNIT_IDS,
+    ]
+    assert (record.kv_committed_len, record.kv_allocated_len) == (
+        prompt_length + COMMITTED_PAST_PROMPT,
+        prompt_length + ALLOCATED_PAST_PROMPT,
+    )
+    assert bridge.sessions[NATIVE_SESSION_ID].embedding_spans == [
+        FIRST_UNIT_AUDIO_SPAN,
+        SECOND_UNIT_AUDIO_SPAN,
+    ]
+    bridge.bridge_scheduler.session_controller.close.assert_not_called()
+
+
+def test_ar_bridge_hybrid_history_cut_releases_the_slot_without_rotating_keys() -> None:
+    """Dropping a unit invalidates every later recurrent state, so the hybrid session releases its slot and re-prefills the retained units instead of shifting KV rows."""
+    session, prompt_length = spoken_native_session()
+    record = ReqKvInfo(
+        req_pool_idx=0,
+        kv_committed_len=prompt_length + COMMITTED_PAST_PROMPT,
+        kv_allocated_len=prompt_length + ALLOCATED_PAST_PROMPT,
+    )
+    bridge, _, _ = rewinding_bridge(session, record, prompt_length, [])
+    bridge.bridge_scheduler.req_to_token_pool = Mock(spec=HybridReqToTokenPool)
+    bridge.adapter.shift_key_positions = Mock()
+    cut = HistoryCut(
+        ((len(FIRST_UNIT_IDS), len(FIRST_UNIT_IDS) + len(FIRST_UNIT_OUTPUT_IDS)),)
+    )
+
+    bridge.drop_history(bridge.sessions[NATIVE_SESSION_ID], session, cut)
+
+    bridge.bridge_scheduler.tree_cache.release_session.assert_called_once_with(
+        NATIVE_SESSION_ID
+    )
+    bridge.adapter.shift_key_positions.assert_not_called()
+    third = session.create_req(
+        tokenized_unit("unit-2", THIRD_UNIT_IDS), None, NATIVE_VOCAB_SIZE
+    )
+    assert list(
+        third.origin_input_ids[: len(FIRST_UNIT_IDS) + len(SECOND_UNIT_IDS)]
+    ) == [*FIRST_UNIT_IDS, *SECOND_UNIT_IDS]
 
 
 @pytest.mark.parametrize(

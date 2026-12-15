@@ -21,7 +21,10 @@ from sglang.srt.session.session_controller import Session
 
 from sglang_omni.audio.vad import StatelessVAD
 from sglang_omni.config.manager import ConfigManager
-from sglang_omni.models.minicpm_o.engine_builder import check_window_kv_cache
+from sglang_omni.models.minicpm_o.engine_builder import (
+    MiniCPMOThinkerEngineBuilder,
+    check_window_kv_cache,
+)
 from sglang_omni.models.minicpm_o.native_config import (
     MiniCPMODuplexPipelineConfig,
     MiniCPMODuplexSampling,
@@ -371,3 +374,39 @@ def test_window_settings_reach_the_thinker_stage() -> None:
         MiniCPMODuplexWindow(
             basic_window_high_tokens=6000, basic_window_low_tokens=6000
         )
+
+
+def test_hybrid_adapter_serves_the_basic_window_without_dense_rotary() -> None:
+    """A hybrid backbone has no dense first-layer rotary embedding; its history cuts release the caches and re-prefill, so the key shift is never called."""
+    tokenizer = Mock(unk_token_id=0, bad_token_ids=[])
+    tokenizer.convert_tokens_to_ids.side_effect = dict(
+        zip(REQUIRED_SPECIAL_TOKENS, range(1, len(REQUIRED_SPECIAL_TOKENS) + 1))
+    ).get
+    adapter = ThinkerAdapter(
+        tokenizer,
+        64,
+        window=MiniCPMODuplexWindow(),
+        rotary_embedding=None,
+        random_seed=0,
+        is_draft_enabled=False,
+    )
+
+    with pytest.raises(AssertionError, match="re-prefill"):
+        adapter.shift_key_positions(torch.empty(0), torch.empty(0))
+
+
+def test_thinker_engine_builder_accepts_hybrid_with_the_basic_window() -> None:
+    builder = MiniCPMOThinkerEngineBuilder(window=MiniCPMODuplexWindow())
+    builder.random_seed = 0
+    builder.tokenizer = Mock(unk_token_id=0, bad_token_ids=[])
+    builder.tokenizer.convert_tokens_to_ids.side_effect = dict(
+        zip(REQUIRED_SPECIAL_TOKENS, range(1, len(REQUIRED_SPECIAL_TOKENS) + 1))
+    ).get
+    model = SimpleNamespace(
+        root_config=SimpleNamespace(text_model_type="qwen3_5_moe_text"),
+        config=SimpleNamespace(vocab_size=64),
+    )
+
+    builder.make_adapters(model)
+
+    assert builder.adapter.rotary_embedding is None
