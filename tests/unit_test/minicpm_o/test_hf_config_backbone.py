@@ -103,6 +103,23 @@ def test_derive_text_config_accepts_the_o5_backbone() -> None:
     assert config.full_attention_interval == 4
 
 
+def test_get_text_config_uses_the_engine_class_for_the_hybrid_backbone() -> None:
+    # note (MayDomine): sglang's attention registry tests the text config's type
+    # against its own classes; a plain PretrainedConfig leaves the GDN layers
+    # on the full-attention backend, which fails during decode graph capture.
+    qwen3_5 = pytest.importorskip("sglang.srt.configs.qwen3_5")
+    qwen3_next = pytest.importorskip("sglang.srt.configs.qwen3_next")
+    config = o5_config().get_text_config()
+    assert isinstance(config, qwen3_5.Qwen3_5MoeTextConfig)
+    assert isinstance(config, qwen3_next.Qwen3NextConfig)
+    assert config.full_attention_interval == 4
+
+
+def test_get_text_config_builds_a_qwen3_config_for_the_dense_backbone() -> None:
+    config = MiniCPMOConfig(attention_bias=False, hidden_size=4096)
+    assert isinstance(config.get_text_config(), Qwen3Config)
+
+
 def test_derive_text_config_rejects_an_unknown_backbone() -> None:
     with pytest.raises(NotImplementedError):
         derive_text_config(MiniCPMOConfig(attention_bias=True))
