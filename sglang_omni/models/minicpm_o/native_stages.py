@@ -345,26 +345,32 @@ class SpeechHooks(BatchedSessionHooks):
         else:
             pass
         duration_ms = (len(pcm) // PCM16_BYTES_PER_SAMPLE) * 1000 / OUTPUT_SAMPLE_RATE
+        voice_payload = dict(
+            text=text,
+            pcm=pcm,
+            end_of_turn=end_of_turn,
+            is_listen=(
+                None
+                if chunk.eos and chunk.duration_ms == 0
+                else talker_result["is_listen"]
+            ),
+            model_end_of_turn=end_of_turn,
+            is_speech_cut=is_speech_cut,
+            is_partial_unit=is_partial_unit,
+            delegates=delegates,
+        )
+        if talker_result.get("speak_probability") is not None:
+            # note (MayDomine): Forward the thinker's P(speak) for offline threshold sweeps; absent on the legacy path.
+            voice_payload["speak_probability"] = talker_result["speak_probability"]
+        else:
+            pass
         context.emit(
             TimedChunk(
                 "voice",
                 state.clock_ms,
                 duration_ms,
                 chunk.seq,
-                dict(
-                    text=text,
-                    pcm=pcm,
-                    end_of_turn=end_of_turn,
-                    is_listen=(
-                        None
-                        if chunk.eos and chunk.duration_ms == 0
-                        else talker_result["is_listen"]
-                    ),
-                    model_end_of_turn=end_of_turn,
-                    is_speech_cut=is_speech_cut,
-                    is_partial_unit=is_partial_unit,
-                    delegates=delegates,
-                ),
+                voice_payload,
                 eos=eos,
                 turn=state.turn,
             )

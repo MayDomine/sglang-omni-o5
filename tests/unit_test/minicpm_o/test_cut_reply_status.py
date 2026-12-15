@@ -11,7 +11,7 @@ from sglang_omni.models.minicpm_o.components.tts_runtime import CODEC_CHUNK_SIZE
 from sglang_omni.models.minicpm_o.session_adapters import OutputConverter
 from sglang_omni.models.minicpm_o.talker_session import TalkerAdapter
 from sglang_omni.proto.session import OutputChunk, SessionIdentity, TimedChunk
-from sglang_omni.serve.realtime.output import ResponseFinished
+from sglang_omni.serve.realtime.output import ResponseFinished, UnitDecision
 
 IDENTITY = SessionIdentity("session", 0)
 HIDDEN_SIZE = 4
@@ -258,8 +258,26 @@ def test_a_reply_the_model_ends_speaks_the_text_the_talker_still_owes(
 
 
 def voice(
-    text: str, *, end_of_turn: bool, is_speech_cut: bool, is_input_end: bool = False
+    text: str,
+    *,
+    end_of_turn: bool,
+    is_speech_cut: bool,
+    is_input_end: bool = False,
+    speak_probability: float | None = None,
 ) -> OutputChunk:
+    payload = dict(
+        text=text,
+        pcm=b"\x00\x00",
+        end_of_turn=end_of_turn,
+        is_listen=False,
+        model_end_of_turn=end_of_turn,
+        is_speech_cut=is_speech_cut,
+        delegates=[],
+    )
+    if speak_probability is not None:
+        payload["speak_probability"] = speak_probability
+    else:
+        pass
     return OutputChunk(
         IDENTITY,
         0,
@@ -267,15 +285,7 @@ def voice(
         "voice",
         0,
         1000,
-        dict(
-            text=text,
-            pcm=b"\x00\x00",
-            end_of_turn=end_of_turn,
-            is_listen=False,
-            model_end_of_turn=end_of_turn,
-            is_speech_cut=is_speech_cut,
-            delegates=[],
-        ),
+        payload,
         None,
         eos=is_input_end,
         turn=1,
@@ -333,3 +343,18 @@ def test_a_cut_reply_reports_why_it_stopped(
 
     (finished,) = [event for event in events if isinstance(event, ResponseFinished)]
     assert (finished.status, finished.reason) == ("incomplete", reason)
+
+
+def test_a_unit_decision_reports_the_speak_probability_only_when_present() -> None:
+    """The binary or log-prob thinker result forwards P(speak) as a unit decision event; the legacy path adds none."""
+    converter = OutputConverter()
+    events = converter(
+        voice(" Hello", end_of_turn=True, is_speech_cut=False, speak_probability=0.25)
+    )
+    assert [event for event in events if isinstance(event, UnitDecision)] == [
+        UnitDecision(0.25)
+    ]
+
+    legacy = OutputConverter()
+    events = legacy(voice(" Hello", end_of_turn=True, is_speech_cut=False))
+    assert not any(isinstance(event, UnitDecision) for event in events)

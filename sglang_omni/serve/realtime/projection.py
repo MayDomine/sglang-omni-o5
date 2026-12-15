@@ -36,6 +36,7 @@ from sglang_omni.serve.realtime.output import (
     TextDelta,
     TextFinished,
     TurnFailure,
+    UnitDecision,
 )
 from sglang_omni.serve.realtime.schema import (
     AudioConfig,
@@ -239,6 +240,11 @@ def project_output(
             call_id=event.call_id,
             name=event.name,
             arguments=event.arguments,
+        )
+    elif isinstance(event, UnitDecision):
+        return dict(
+            type="sglang.unit.decision",
+            speak_probability=event.speak_probability,
         )
     elif isinstance(event, ResponseProgress):
         return dict(

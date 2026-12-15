@@ -45,6 +45,13 @@ class AudioDelta(ResponseEvent):
 
 
 @dataclass(frozen=True)
+class UnitDecision:
+    """The model's P(speak) at this unit's listen/speak decision point, when the binary or log-prob head computed it."""
+
+    speak_probability: float
+
+
+@dataclass(frozen=True)
 class ResponseProgress(ResponseEvent):
     """The reply text's first text_end characters have audio, ending audio_ms after the reply's first sample."""
 
@@ -148,6 +155,7 @@ OutputEvent = (
     | AudioDelta
     | ResponseProgress
     | ResponseHeard
+    | UnitDecision
     | AudioFinished
     | FunctionCallFinished
     | ResponseFinished

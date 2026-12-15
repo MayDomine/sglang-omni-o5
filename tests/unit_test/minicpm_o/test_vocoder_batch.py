@@ -424,6 +424,31 @@ def test_speech_hooks_emit_voice_chunks_for_the_correct_session(
     assert runtime.token2wav.forward_sizes == [1, 1]
 
 
+def test_speech_hooks_forward_speak_probability_only_when_the_thinker_reported_it() -> (
+    None
+):
+    """The voice chunk carries the thinker's P(speak) for the realtime decision event; a legacy result leaves the key out."""
+    runtime = open_runtime([])
+    hooks = speech_hooks(runtime)
+    reported, legacy = SessionIdentity("reported"), SessionIdentity("legacy")
+    for session_identity in (reported, legacy):
+        hooks.open(session_identity, SimpleNamespace(params={}))
+    reported_chunks: list[TimedChunk] = []
+    legacy_chunks: list[TimedChunk] = []
+    reported_append = speech_append(
+        reported, reported_chunks, codec_tokens=[], is_listen=True
+    )
+    reported_append.payload.data["speak_probability"] = 0.75
+    legacy_append = speech_append(
+        legacy, legacy_chunks, codec_tokens=[], is_listen=True
+    )
+
+    hooks.append_batch([reported_append, legacy_append])
+
+    assert (reported_chunks[0].payload["speak_probability"]) == 0.75
+    assert "speak_probability" not in legacy_chunks[0].payload
+
+
 def run_speech_stage(
     *, batch_sessions: bool
 ) -> tuple[dict[str, list[dict]], list[int]]:
