@@ -562,6 +562,61 @@ def test_top_level_video_question_audio_retains_legacy_inputs(
     assert "audios" not in result.request.metadata
 
 
+def test_mm_processor_kwargs_drive_image_processor_options(
+    video_preprocessor: MiniCPMOPreprocessor,
+    video_processor: VideoRecordingProcessor,
+) -> None:
+    image = Image.new("RGB", (4, 4), "red")
+    payload = StagePayload(
+        request_id="mm-processor-kwargs",
+        request=OmniRequest(
+            inputs=[{"role": "user", "content": [image, "Describe."]}],
+            metadata={
+                "mm_processor_kwargs": {
+                    "downsample_mode": "16x",
+                    "max_slice_nums": 1,
+                    "use_image_id": False,
+                }
+            },
+        ),
+        data=None,
+    )
+    result = asyncio.run(video_preprocessor(payload))
+    assert video_processor.max_slice_nums == 1
+    assert video_processor.use_image_id is False
+    assert result.data["mm_inputs"]["image"]["cache_key"].endswith(
+        "|policy=default-v1|downsample=16x"
+        "|mm_kwargs=max_slice_nums=1&use_image_id=False"
+    )
+
+
+@pytest.mark.parametrize(
+    ("overrides", "message"),
+    [
+        ({"downsample_mode": "4x"}, "downsample_mode"),
+        ({"max_slice_nums": 0}, "max_slice_nums"),
+        ({"use_image_id": "no"}, "use_image_id"),
+        ({"unknown": 1}, "Unsupported mm_processor_kwargs key"),
+    ],
+)
+def test_mm_processor_kwargs_reject_invalid_values(
+    video_preprocessor: MiniCPMOPreprocessor,
+    overrides: dict[str, object],
+    message: str,
+) -> None:
+    image = Image.new("RGB", (4, 4), "red")
+    payload = StagePayload(
+        request_id="invalid-mm-processor-kwargs",
+        request=OmniRequest(
+            inputs=[{"role": "user", "content": [image, "Describe."]}],
+            metadata={"mm_processor_kwargs": overrides},
+        ),
+        data=None,
+    )
+    with pytest.raises(ValueError, match=message):
+        asyncio.run(video_preprocessor(payload))
+
+
 def test_silent_video_keeps_chat_separators_and_omits_audio(
     video_preprocessor: MiniCPMOPreprocessor,
     video_processor: VideoRecordingProcessor,

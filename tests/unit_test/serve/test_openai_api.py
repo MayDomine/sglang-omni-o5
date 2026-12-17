@@ -1833,6 +1833,21 @@ def test_chat_request_forwards_video_options(
     assert inputs["video_max_frames"] == 8
 
 
+def test_chat_request_forwards_mm_processor_kwargs() -> None:
+    req = ChatCompletionRequest(
+        model="MiniCPM-o-5",
+        messages=[{"role": "user", "content": "hello"}],
+        mm_processor_kwargs={"max_slice_nums": 1, "use_image_id": False},
+    )
+
+    omni_request = Client.build_omni_request(build_chat_generate_request(req))
+
+    assert omni_request.metadata["mm_processor_kwargs"] == {
+        "max_slice_nums": 1,
+        "use_image_id": False,
+    }
+
+
 def test_chat_request_keeps_every_set_sampling_value() -> None:
     req = ChatCompletionRequest(
         model="qwen3-omni",

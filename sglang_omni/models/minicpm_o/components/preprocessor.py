@@ -87,6 +87,46 @@ def is_chinese(text: str) -> bool:
     return bool(re.search(r"[\u4e00-\u9fff]", text))
 
 
+def processor_overrides_from_metadata(
+    metadata: Mapping[str, object], *, downsample_mode: str
+) -> dict[str, object]:
+    """Validate per-request vLLM-style ``mm_processor_kwargs`` overrides."""
+    raw_kwargs = metadata.get("mm_processor_kwargs")
+    if raw_kwargs is None:
+        return {}
+    else:
+        pass
+    if not isinstance(raw_kwargs, Mapping):
+        raise ValueError("mm_processor_kwargs must be a mapping")
+    else:
+        pass
+    overrides: dict[str, object] = {}
+    for key, value in raw_kwargs.items():
+        if key == "downsample_mode":
+            if value != downsample_mode:
+                raise ValueError(
+                    f"mm_processor_kwargs downsample_mode {value!r} does not match "
+                    f"the served downsample_mode {downsample_mode!r}"
+                )
+            else:
+                pass
+        elif key == "max_slice_nums":
+            if not isinstance(value, int) or isinstance(value, bool) or value < 1:
+                raise ValueError(
+                    "mm_processor_kwargs max_slice_nums must be a positive integer"
+                )
+            else:
+                overrides["max_slice_nums"] = value
+        elif key == "use_image_id":
+            if not isinstance(value, bool):
+                raise ValueError("mm_processor_kwargs use_image_id must be a boolean")
+            else:
+                overrides["use_image_id"] = value
+        else:
+            raise ValueError(f"Unsupported mm_processor_kwargs key: {key!r}")
+    return overrides
+
+
 def tts_read_prompt(text: str, language: str | None) -> str:
     if language in (None, "Auto"):
         language = "Chinese" if is_chinese(text) else "English"
@@ -197,6 +237,9 @@ class MiniCPMOPreprocessor:
         inputs = payload.request.inputs
         params = payload.request.params or {}
         metadata = payload.request.metadata or {}
+        processor_overrides = processor_overrides_from_metadata(
+            metadata, downsample_mode=self.downsample_mode
+        )
         known_tts_text = None
         if metadata.get("task") == "tts":
             known_tts_text = inputs["text"] if isinstance(inputs, Mapping) else inputs
@@ -343,6 +386,7 @@ class MiniCPMOPreprocessor:
                 audio_turn_indices=audio_turn_indices,
                 has_inline_video=has_inline_video,
                 rendered_chat=rendered_chat,
+                processor_overrides=processor_overrides,
             )
         else:
             pass
@@ -432,6 +476,7 @@ class MiniCPMOPreprocessor:
         audio_turn_indices: list[int] | None = None,
         has_inline_video: bool = False,
         rendered_chat: RenderedChat | None = None,
+        processor_overrides: Mapping[str, object] | None = None,
     ) -> StagePayload:
         images = (
             list(rendered_chat.images)
@@ -483,10 +528,27 @@ class MiniCPMOPreprocessor:
             if raw_videos or has_inline_video
             else {}
         )
+        if processor_overrides:
+            processor_video_options = {
+                **processor_video_options,
+                **processor_overrides,
+            }
+        else:
+            pass
         if image_cache_key is not None:
             image_processing_policy = (
-                "video-v1" if processor_video_options else "default-v1"
+                "video-v1" if raw_videos or has_inline_video else "default-v1"
             ) + f"|downsample={self.downsample_mode}"
+            if processor_overrides:
+                override_tag = "&".join(
+                    f"{key}={processor_overrides[key]}"
+                    for key in sorted(processor_overrides)
+                )
+                image_processing_policy = (
+                    f"{image_processing_policy}|mm_kwargs={override_tag}"
+                )
+            else:
+                pass
             image_cache_key = f"{image_cache_key}|policy={image_processing_policy}"
         else:
             pass
@@ -623,6 +685,7 @@ class MiniCPMOPreprocessor:
             "video_min_pixels",
             "video_max_pixels",
             "video_total_pixels",
+            "mm_processor_kwargs",
         ):
             payload.request.metadata.pop(metadata_field, None)
         return payload

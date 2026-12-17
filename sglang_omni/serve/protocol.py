@@ -261,6 +261,9 @@ class ChatCompletionRequest(BaseModel):
     video_total_pixels: int | None = None
     use_audio_in_video: bool | None = None
 
+    # Per-request multimodal processor overrides (vLLM OpenAI extension)
+    mm_processor_kwargs: dict[str, object] | None = None
+
     # Per-stage sampling overrides (sglang-omni specific)
     stage_sampling: dict[str, dict[str, object]] | None = None
     stage_params: dict[str, dict[str, object]] | None = None

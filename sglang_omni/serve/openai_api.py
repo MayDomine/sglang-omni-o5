@@ -1493,6 +1493,10 @@ def build_chat_generate_request(req: ChatCompletionRequest) -> GenerateRequest:
         metadata["use_audio_in_video"] = req.use_audio_in_video
     else:
         pass
+    if req.mm_processor_kwargs is not None:
+        metadata["mm_processor_kwargs"] = req.mm_processor_kwargs
+    else:
+        pass
 
     extra_params: dict[str, int | float] = {}
     for field_name, value in (
