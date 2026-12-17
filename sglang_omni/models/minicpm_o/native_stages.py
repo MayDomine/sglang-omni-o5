@@ -84,6 +84,7 @@ class PendingMelUnit:
     state: MiniCPMOPerceptionState
     mel_window: np.ndarray
     image_embeds: tuple[torch.Tensor, ...]
+    image_slice_tokens: tuple[tuple[int, ...], ...]
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -92,6 +93,7 @@ class PendingAudioUnit:
     state: MiniCPMOPerceptionState
     audio: StreamingAudioChunk
     image_embeds: tuple[torch.Tensor, ...]
+    image_slice_tokens: tuple[tuple[int, ...], ...]
 
 
 class PerceptionHooks(BatchedSessionHooks):
@@ -180,7 +182,9 @@ class PerceptionHooks(BatchedSessionHooks):
                         logger.warning(
                             f"Dropping undecodable frame of unit {chunk.seq}: {exc}"
                         )
-                image_embeds = state.encode_images(tuple(prepared_image_features))
+                image_embeds, image_slice_tokens = state.encode_images(
+                    tuple(prepared_image_features)
+                )
                 waveform = np.frombuffer(pcm, dtype="<i2").astype(np.float32) / 32768.0
                 pending_mel_units.append(
                     PendingMelUnit(
@@ -188,6 +192,7 @@ class PerceptionHooks(BatchedSessionHooks):
                         state=state,
                         mel_window=state.prepare_audio(waveform),
                         image_embeds=image_embeds,
+                        image_slice_tokens=image_slice_tokens,
                     )
                 )
         windows: dict[int, list[PendingMelUnit]] = defaultdict(list)
@@ -205,6 +210,7 @@ class PerceptionHooks(BatchedSessionHooks):
                         state=unit.state,
                         audio=unit.state.mel_chunk(window_log_mel),
                         image_embeds=unit.image_embeds,
+                        image_slice_tokens=unit.image_slice_tokens,
                     )
                 )
         groups: dict[AudioBatchKey, list[PendingAudioUnit]] = defaultdict(list)
@@ -219,7 +225,7 @@ class PerceptionHooks(BatchedSessionHooks):
             ):
                 unit.state.finish_audio(audio_encoder_state)
                 unit.payload.data = unit.state.build_step_plan(
-                    audio_embeds, unit.image_embeds
+                    audio_embeds, unit.image_embeds, unit.image_slice_tokens
                 )
                 if unit.state.audio_chunk_index == 1:
                     unit.payload.data["silence_unit_plan"] = self.silence_unit_plan

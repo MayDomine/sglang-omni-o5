@@ -125,7 +125,7 @@ def test_image_plan_follows_official_slice_order(
     first = torch.cat([torch.full((64, 4), float(i)) for i in (1, 2, 3)])
     second = torch.full((64, 4), 4.0)
     audio = torch.full((10, 4), 9.0)
-    plan = state.build_step_plan(audio, (first, second))
+    plan = state.build_step_plan(audio, (first, second), ((64, 64, 64), (64,)))
     prefix = state.prefix_token_ids if chunk_index == 1 else []
     offset = len(prefix)
     # note (Junnan Li): Overview, its two slices, then the second frame's overview.
@@ -177,7 +177,8 @@ def test_prepare_images_and_batch_encoder_preserve_frame_order(
 
     first_image = state.prepare_image(encoded_image("PNG"))
     second_image = state.prepare_image(encoded_image("JPEG"))
-    image_embeds = state.encode_images((first_image, second_image))
+    image_embeds, slice_tokens = state.encode_images((first_image, second_image))
+    assert slice_tokens == ((64, 64, 64), (64,))
 
     assert state.processor.process_image.call_count == 2
     for process_image_call in state.processor.process_image.call_args_list:
@@ -201,10 +202,47 @@ def test_prepare_images_and_batch_encoder_preserve_frame_order(
     torch.testing.assert_close(image_embeds[1], all_image_embeds[3 * IMAGE_TOKENS :])
 
 
+def test_prepare_image_uses_processor_visual_token_counts(
+    state: MiniCPMOPerceptionState,
+) -> None:
+    slice_a = torch.zeros((3, 2, 3))
+    slice_b = torch.zeros((3, 2, 6))
+    state.max_slice_nums = 4
+    state.processor.process_image.side_effect = [
+        {
+            "pixel_values": [[slice_a, slice_b]],
+            "tgt_sizes": [torch.tensor([[1, 1], [1, 2]], dtype=torch.int32)],
+            "source_image_visual_tokens": [[48]],
+            "patch_visual_tokens": [[12]],
+        }
+    ]
+    all_embeds = torch.arange((48 + 12) * 4, dtype=torch.float32).reshape(60, 4)
+    state.image_encoder.return_value = {"image_embeds": all_embeds}
+
+    prepared = state.prepare_image(encoded_image("PNG"))
+    assert prepared.slice_tokens == (48, 12)
+    frame_embeds, slice_tokens = state.encode_images((prepared,))
+    assert slice_tokens == ((48, 12),)
+    assert frame_embeds[0].shape == (60, 4)
+
+    audio = torch.zeros((10, 4))
+    plan = state.build_step_plan(audio, frame_embeds, slice_tokens)
+    assert plan["token_ids"] == [
+        1,
+        2,
+        *[0] * 48,
+        3,
+        4,
+        *[0] * 12,
+        5,
+        *[0] * 10,
+    ]
+
+
 def test_encode_images_empty_skips_image_encoder(
     state: MiniCPMOPerceptionState,
 ) -> None:
-    assert state.encode_images(()) == ()
+    assert state.encode_images(()) == ((), ())
     state.image_encoder.assert_not_called()
 
 
@@ -214,6 +252,7 @@ def test_encode_images_rejects_output_row_mismatch(
     prepared_image = PreparedImageFeatures(
         pixel_values=[torch.zeros((3, 2, 3))],
         tgt_sizes=torch.tensor([[1, 1]], dtype=torch.int32),
+        slice_tokens=(IMAGE_TOKENS,),
     )
     state.image_encoder.return_value = {
         "image_embeds": torch.zeros((IMAGE_TOKENS - 1, 4))

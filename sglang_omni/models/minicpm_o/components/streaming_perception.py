@@ -139,6 +139,7 @@ class LogMelFilterBank:
 class PreparedImageFeatures:
     pixel_values: list[torch.Tensor]
     tgt_sizes: torch.Tensor
+    slice_tokens: tuple[int, ...] = ()
 
 
 def audio_feature_batch(processor_output: ProcessorAudioFeatures) -> AudioFeatureBatch:
@@ -365,16 +366,33 @@ class MiniCPMOPerceptionState:
         processed_image = self.processor.process_image(
             [frame], max_slice_nums=self.max_slice_nums
         )
+        pixel_values = processed_image["pixel_values"][0]
+        # note: the checkpoint's processor reports each slice's visual-token count.
+        # The hybrid vision tower's grid is resolution dependent, so a fixed
+        # per-slice count only holds for the square-resampler trajectory.
+        source_tokens = processed_image.get("source_image_visual_tokens")
+        patch_tokens = processed_image.get("patch_visual_tokens")
+        if source_tokens and source_tokens[0]:
+            source_count = int(source_tokens[0][0])
+            patch_count = (
+                int(patch_tokens[0][0])
+                if patch_tokens and patch_tokens[0]
+                else source_count
+            )
+            slice_tokens = (source_count,) + (patch_count,) * (len(pixel_values) - 1)
+        else:
+            slice_tokens = (IMAGE_TOKENS,) * len(pixel_values)
         return PreparedImageFeatures(
-            pixel_values=processed_image["pixel_values"][0],
+            pixel_values=pixel_values,
             tgt_sizes=processed_image["tgt_sizes"][0],
+            slice_tokens=slice_tokens,
         )
 
     def encode_images(
         self, prepared_image_features: tuple[PreparedImageFeatures, ...]
-    ) -> tuple[torch.Tensor, ...]:
+    ) -> tuple[tuple[torch.Tensor, ...], tuple[tuple[int, ...], ...]]:
         if not prepared_image_features:
-            return ()
+            return (), ()
         else:
             pass
 
@@ -391,16 +409,25 @@ class MiniCPMOPerceptionState:
             pixel_values=pixel_values,
             tgt_sizes=tgt_sizes,
         )["image_embeds"]
-        row_counts = [
-            len(prepared_image.pixel_values) * IMAGE_TOKENS
+        frame_row_counts = [
+            sum(prepared_image.slice_tokens)
             for prepared_image in prepared_image_features
         ]
         assert image_embeds.ndim == 2
-        assert image_embeds.shape[0] == sum(row_counts)
-        return image_embeds.split(row_counts, dim=0)
+        assert image_embeds.shape[0] == sum(frame_row_counts), (
+            f"image encoder returned {image_embeds.shape[0]} rows; processor "
+            f"token counts sum to {sum(frame_row_counts)}"
+        )
+        slice_tokens = tuple(
+            prepared_image.slice_tokens for prepared_image in prepared_image_features
+        )
+        return image_embeds.split(frame_row_counts, dim=0), slice_tokens
 
     def build_step_plan(
-        self, audio_embeds: torch.Tensor, image_embeds: tuple[torch.Tensor, ...] = ()
+        self,
+        audio_embeds: torch.Tensor,
+        image_embeds: tuple[torch.Tensor, ...] = (),
+        image_slice_tokens: tuple[tuple[int, ...], ...] = (),
     ) -> PerceptionStepPlan:
         token_ids: list[int] = []
         embedding_blocks: list[torch.Tensor] = []
@@ -447,16 +474,18 @@ class MiniCPMOPerceptionState:
             pass
 
         token_ids.append(self.unit_token_id)
-        for frame_embeds in image_embeds:
+        assert len(image_embeds) == len(image_slice_tokens)
+        for frame_embeds, slice_tokens in zip(
+            image_embeds, image_slice_tokens, strict=True
+        ):
             assert (
                 frame_embeds.ndim == 2
                 and frame_embeds.shape[1] == audio_embeds.shape[1]
             )
-            assert (
-                frame_embeds.shape[0] > 0 and frame_embeds.shape[0] % IMAGE_TOKENS == 0
-            )
+            assert frame_embeds.shape[0] > 0
+            assert frame_embeds.shape[0] == sum(slice_tokens)
             for slice_index, slice_embeds in enumerate(
-                frame_embeds.split(IMAGE_TOKENS)
+                frame_embeds.split(list(slice_tokens))
             ):
                 marker = "image" if slice_index == 0 else "slice"
                 token_ids.append(self.image_marker_ids[f"<{marker}>"])

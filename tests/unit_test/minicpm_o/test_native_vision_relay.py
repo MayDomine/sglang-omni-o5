@@ -57,7 +57,7 @@ def perception() -> MiniCPMOPerceptionState:
     state.prepare_image = Mock()
     state.encode_images = Mock(
         side_effect=lambda prepared_image_features: (
-            (image,) if prepared_image_features else ()
+            ((image,), ((64,),)) if prepared_image_features else ((), ())
         )
     )
     return state
@@ -189,7 +189,9 @@ def test_batched_sessions_keep_vision_and_audio_associated(
         torch.full((64, 4), 3.0),
         torch.full((64, 4), 4.0),
     )
-    second_state.encode_images = Mock(return_value=second_image_embeds)
+    second_state.encode_images = Mock(
+        return_value=(second_image_embeds, ((64,), (64,)))
+    )
     hooks.states[second_identity] = second_state
 
     first_prepared_images = [Mock(), Mock()]
@@ -199,7 +201,7 @@ def test_batched_sessions_keep_vision_and_audio_associated(
     )
     perception.prepare_image.side_effect = first_prepared_images
     perception.encode_images.side_effect = None
-    perception.encode_images.return_value = first_image_embeds
+    perception.encode_images.return_value = (first_image_embeds, ((64,), (64,)))
     perception.audio_encoder.forward_streaming_batch.side_effect = lambda chunks: [
         (torch.full((10, 4), 9.0 + index), None) for index, _ in enumerate(chunks)
     ]
@@ -271,7 +273,7 @@ def test_image_audio_commit_atomically(
 ) -> None:
     payload = unit_payload(
         perception.build_step_plan(
-            torch.full((10, 4), 9.0), (torch.full((64, 4), 6.0),)
+            torch.full((10, 4), 9.0), (torch.full((64, 4), 6.0),), ((64,),)
         )
     )
     adapter = thinker_adapter(perception.tokenizer)
@@ -357,7 +359,10 @@ def test_undecodable_frame_is_dropped_and_siblings_kept(
     first_prepared = Mock()
     last_prepared = Mock()
     perception.prepare_image.side_effect = [first_prepared, error, last_prepared]
-    perception.encode_images.side_effect = lambda _: (first, last)
+    perception.encode_images.side_effect = lambda _: (
+        (first, last),
+        ((64,), (64,)),
+    )
     payload = unit_payload()
     append_unit(
         hooks,
