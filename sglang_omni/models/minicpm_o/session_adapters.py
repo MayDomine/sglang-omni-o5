@@ -3,6 +3,7 @@
 
 import json
 import logging
+import re
 from array import array
 from dataclasses import dataclass, field, replace
 from hashlib import sha256
@@ -158,7 +159,7 @@ class ThinkerAdapter(ARSessionAdapter):
         self.silence_unit_plan: PerceptionStepPlan | None = None
 
     def open(self, session_identity: SessionIdentity, request: OmniRequest) -> None:
-        self.states[session_identity] = MiniCPMOThinkerSessionState(
+        state = MiniCPMOThinkerSessionState(
             sampling=MiniCPMODuplexSampling.model_validate(
                 {
                     key: request.params[key]
@@ -177,6 +178,11 @@ class ThinkerAdapter(ARSessionAdapter):
                 else None
             ),
         )
+        if state.sampling.duplex_protocol == "fc":
+            state.fc_tools = list(request.params.get("tools") or [])
+        else:
+            pass
+        self.states[session_identity] = state
 
     def close(self, session_identity: SessionIdentity) -> None:
         self.states.pop(session_identity, None)
@@ -203,6 +209,14 @@ class ThinkerAdapter(ARSessionAdapter):
                 pass
         elif event.format == TOOL_RESPONSE:
             state = self.states[session_identity]
+            if state.sampling.duplex_protocol == "fc":
+                for response in tool_responses_of(event):
+                    state.fc_pending_events.append(
+                        {"call_id": response.id, "content": response.response}
+                    )
+                return
+            else:
+                pass
             delegate_tokens = self.special.delegate_tokens
             if state.backend_token_ids:
                 pass
@@ -311,6 +325,10 @@ class ThinkerAdapter(ARSessionAdapter):
         payload: StagePayload,
     ) -> DuplexUnitRequestData:
         state = self.states[session_identity]
+        if state.sampling.duplex_protocol == "fc":
+            return self.build_fc(session_identity, chunk, payload)
+        else:
+            pass
         # note (MayDomine): Each unit decides once; a stale probability would describe
         # the previous unit when this one does not compute one.
         state.speak_probability = None
@@ -433,6 +451,10 @@ class ThinkerAdapter(ARSessionAdapter):
         state = self.states[session_identity]
         silence_plan = self.silence_unit_plan
         sampling = state.sampling
+        if sampling.duplex_protocol == "fc":
+            return None
+        else:
+            pass
         # note (bianyutong): While the model speaks, a draft competes with the talker for forwards and shortens nothing the user hears.
         if (
             not self.is_draft_enabled
@@ -474,16 +496,30 @@ class ThinkerAdapter(ARSessionAdapter):
         ]
 
     def unit_request(
-        self, request_id: str, token_ids: list[int], sampling: MiniCPMODuplexSampling
+        self,
+        request_id: str,
+        token_ids: list[int],
+        sampling: MiniCPMODuplexSampling,
+        *,
+        max_new_tokens: int | None = None,
+        stop_token_ids: frozenset[int] | None = None,
     ) -> Req:
         """The native request of one unit, sampled by the duplex sampler up to the unit's token budget."""
         sampling_params = SamplingParams(
-            max_new_tokens=sampling.max_new_tokens_per_unit,
+            max_new_tokens=(
+                sampling.max_new_tokens_per_unit
+                if max_new_tokens is None
+                else max_new_tokens
+            ),
             temperature=1.0,
             top_p=1.0,
             top_k=-1,
             repetition_penalty=1.0,
-            stop_token_ids=set(self.special.chunk_terminators),
+            stop_token_ids=set(
+                self.special.chunk_terminators
+                if stop_token_ids is None
+                else stop_token_ids
+            ),
             no_stop_trim=True,
             skip_special_tokens=False,
         )
@@ -587,6 +623,10 @@ class ThinkerAdapter(ARSessionAdapter):
         self, session_identity: SessionIdentity, data: DuplexUnitRequestData
     ) -> StagePayload:
         state = self.states[session_identity]
+        if state.sampling.duplex_protocol == "fc":
+            return self.fc_result(session_identity, data)
+        else:
+            pass
         state.is_prefix_pending = False
         state.unit_starts.append(data.session_history_length + data.unit_token_index)
         if data.is_interrupted:
@@ -663,6 +703,249 @@ class ThinkerAdapter(ARSessionAdapter):
             # threshold can be swept offline; absent on the untouched legacy path.
             # The speech stage forwards it through the voice chunk to the
             # realtime UnitDecision event (sglang.unit.decision) in recordings.
+            data.stage_payload.data["speak_probability"] = state.speak_probability
+        else:
+            pass
+        return data.stage_payload
+
+    def fc_event_token_ids(self, state: MiniCPMOThinkerSessionState) -> list[int]:
+        """Render one unit's input_event slot from the tool results received since the last unit."""
+        fc = self.special.fc
+        assert fc is not None, "the FC protocol needs the FC special tokens"
+        events = state.fc_pending_events
+        state.fc_pending_events = []
+        if not events:
+            return []
+        else:
+            pass
+        token_ids = [fc.input_event_slot_start]
+        for event in events:
+            call_id = str(event["call_id"])
+            content = str(event["content"])
+            token_ids.extend([fc.tool_response_event_start, fc.tool_call_id_start])
+            token_ids.extend(
+                self.tokenizer.encode(
+                    call_id, add_special_tokens=False, split_special_tokens=True
+                )
+            )
+            token_ids.append(fc.tool_call_id_end)
+            token_ids.append(fc.tool_response_start)
+            token_ids.extend(
+                self.tokenizer.encode(
+                    content, add_special_tokens=False, split_special_tokens=True
+                )
+            )
+            token_ids.extend([fc.tool_response_end, fc.tool_response_event_end])
+        token_ids.append(fc.input_event_slot_end)
+        return token_ids
+
+    def build_fc(
+        self,
+        session_identity: SessionIdentity,
+        chunk: TimedChunk,
+        payload: StagePayload,
+    ) -> DuplexUnitRequestData:
+        state = self.states[session_identity]
+        fc = self.special.fc
+        assert fc is not None, "the FC protocol needs the FC special tokens"
+        assert self.special.ai_spoken_slot_start is not None
+        plan: PerceptionStepPlan = payload.data
+        state.fc_phase = "spoken"
+        state.fc_close_queue = []
+        state.fc_spoken_count = 0
+        state.fc_non_spoken_count = 0
+        state.fc_is_listen = False
+        state.fc_is_speaking = False
+        state.fc_turn_eos = False
+        state.fc_spoken_ids = []
+        state.fc_non_spoken_ids = []
+        state.fc_step_kind = ""
+        state.speak_probability = None
+        plan_token_ids = list(plan["token_ids"])
+        event_token_ids = self.fc_event_token_ids(state)
+        own_token_ids = [
+            *plan_token_ids,
+            *event_token_ids,
+            self.special.ai_spoken_slot_start,
+        ]
+        prefix = [] if state.is_prefix_pending else [self.special.unit_end]
+        token_ids = [*prefix, *own_token_ids]
+        sampling = state.sampling
+        max_new_tokens = (
+            sampling.max_new_tokens_per_unit
+            + max(
+                sampling.non_spoken_budget_while_listening,
+                sampling.non_spoken_budget_while_speaking,
+            )
+            + 8
+        )
+        unit_token_index = len(prefix) + max(
+            index
+            for index, token_id in enumerate(plan_token_ids)
+            if token_id == self.special.unit
+        )
+        return DuplexUnitRequestData(
+            req=self.unit_request(
+                payload.request_id,
+                token_ids,
+                sampling,
+                max_new_tokens=max_new_tokens,
+                stop_token_ids=frozenset({fc.ai_non_spoken_slot_end}),
+            ),
+            input_ids=torch.tensor(token_ids),
+            max_new_tokens=max_new_tokens,
+            stage_payload=payload,
+            thinker_state=state,
+            unit_token_index=unit_token_index,
+            unit_embedding_spans=plan_embedding_spans(plan, len(prefix)),
+            is_listen_forced=False,
+            is_interrupted=False,
+            hears_user=False,
+            unit_index=chunk.seq,
+            noise_unit_index=state.built_unit_count,
+            perception_token_ids=own_token_ids,
+            perception_embedding_spans=plan_embedding_spans(plan, 0),
+            is_turn_ended_at_start=state.is_turn_ended,
+            generated_history_at_start=list(state.generated_history),
+            draft_token_ids=[],
+        )
+
+    def coerce_fc_argument(
+        self,
+        tools: list[dict],
+        name: str,
+        key: str,
+        raw: str,
+    ) -> object:
+        schema: dict = {}
+        for tool in tools:
+            function = tool.get("function") if isinstance(tool, dict) else None
+            target = function if isinstance(function, dict) else tool
+            if isinstance(target, dict) and target.get("name") == name:
+                parameters = target.get("parameters") or {}
+                schema = (parameters.get("properties") or {}).get(key) or {}
+                break
+            else:
+                pass
+        else:
+            schema = {}
+        kind = schema.get("type")
+        if isinstance(kind, list):
+            kind = next((item for item in kind if item != "null"), None)
+        else:
+            pass
+        if kind == "integer":
+            try:
+                return int(raw.strip())
+            except ValueError:
+                try:
+                    return int(float(raw.strip()))
+                except ValueError:
+                    return raw
+        elif kind == "number":
+            try:
+                return float(raw.strip())
+            except ValueError:
+                return raw
+        elif kind == "boolean":
+            return raw.strip().lower() in ("true", "1")
+        elif kind in ("array", "object"):
+            try:
+                return json.loads(raw)
+            except ValueError:
+                return raw
+        elif kind == "string":
+            return raw
+        else:
+            stripped = raw.strip()
+            if stripped[:1] in ("{", "[") or stripped in ("true", "false", "null"):
+                try:
+                    return json.loads(stripped)
+                except ValueError:
+                    return raw
+            else:
+                return raw
+
+    def parse_fc_tool_calls(
+        self, session_identity: SessionIdentity, state: MiniCPMOThinkerSessionState
+    ) -> list[dict]:
+        fc = self.special.fc
+        assert fc is not None, "the FC protocol needs the FC special tokens"
+        calls: list[dict] = []
+        special_ids = self.special.protocol_token_ids()
+        for token_id in state.fc_non_spoken_ids:
+            if not state.fc_in_tool_call:
+                if token_id == fc.tool_call_start:
+                    state.fc_in_tool_call = True
+                    state.fc_tool_call_buf = []
+                else:
+                    pass
+            else:
+                if token_id == fc.tool_call_end:
+                    pass
+                elif token_id in special_ids:
+                    continue
+                else:
+                    state.fc_tool_call_buf.append(token_id)
+                    continue
+                text = self.tokenizer.decode(
+                    state.fc_tool_call_buf, skip_special_tokens=False
+                )
+                state.fc_in_tool_call = False
+                state.fc_tool_call_buf = []
+                block = text
+                name_match = re.search(r"<function=([^>\s<]+)>?", block)
+                if name_match is None:
+                    continue
+                else:
+                    pass
+                name = name_match.group(1).strip()
+                arguments: dict[str, object] = {}
+                for parameter in re.finditer(
+                    r"<parameter=([^>]+)>(.*?)(?=</parameter>)", block, re.S
+                ):
+                    key = parameter.group(1).strip()
+                    raw = parameter.group(2)
+                    if raw.startswith("\n"):
+                        raw = raw[1:]
+                    else:
+                        pass
+                    if raw.endswith("\n"):
+                        raw = raw[:-1]
+                    else:
+                        pass
+                    arguments[key] = self.coerce_fc_argument(
+                        state.fc_tools, name, key, raw
+                    )
+                call_id = f"{session_identity.id}-fc-call-{state.fc_call_serial}"
+                state.fc_call_serial += 1
+                calls.append(
+                    {"call_id": call_id, "name": name, "arguments": arguments}
+                )
+        return calls
+
+    def fc_result(
+        self, session_identity: SessionIdentity, data: DuplexUnitRequestData
+    ) -> StagePayload:
+        state = self.states[session_identity]
+        state.is_prefix_pending = False
+        state.unit_starts.append(data.session_history_length + data.unit_token_index)
+        tool_calls = self.parse_fc_tool_calls(session_identity, state)
+        text = self.tokenizer.decode(
+            data.generated_unit_ids, skip_special_tokens=True
+        )
+        state.is_turn_ended = state.fc_turn_eos
+        data.stage_payload.data = dict(
+            talker_conditions=list(data.talker_conditions),
+            text=text,
+            is_listen=state.fc_is_listen,
+            end_of_turn=state.fc_turn_eos,
+            is_interrupted=False,
+            hears_user=False,
+            delegates=[],
+            tool_calls=tool_calls,
+        )
+        if state.speak_probability is not None:
             data.stage_payload.data["speak_probability"] = state.speak_probability
         else:
             pass
@@ -860,7 +1143,7 @@ class OutputConverter:
         ):
             # note (ruoyu): The client stopped this reply, so what the pipeline still produces for its turn is not played.
             pass
-        elif value["text"] or value["pcm"] or value["delegates"]:
+        elif value["text"] or value["pcm"] or value["delegates"] or value.get("tool_calls"):
             # note (cuzmi): A unit that only hands off a task still reached the client, so a stop keeps it in the history the task's result answers.
             if reply is None or not reply.is_open:
                 response_id = f"{output.session_identity.id}-response-{self.serial}"
@@ -918,6 +1201,22 @@ class OutputConverter:
                         arguments=json.dumps({"task": task}),
                     )
                 )
+            for call in value.get("tool_calls") or []:
+                reply.call_count += 1
+                call_id = call["call_id"]
+                self.unanswered_call_ids.add(call_id)
+                events.append(
+                    FunctionCallFinished(
+                        reply.response_id,
+                        item_id=f"{reply.response_id}-function-call-{reply.call_count}",
+                        output_index=reply.call_count,
+                        call_id=call_id,
+                        name=call["name"],
+                        arguments=json.dumps(
+                            call["arguments"], ensure_ascii=False
+                        ),
+                    )
+                )
         elif (
             reply is not None
             and reply.is_open
@@ -933,7 +1232,13 @@ class OutputConverter:
             pass
         if value.get("speak_probability") is not None:
             # note (MayDomine): Report the unit's decision probability as its own event, so a threshold can be swept from a recording whether or not the unit spoke.
-            events.append(UnitDecision(float(value["speak_probability"])))
+            events.append(
+                UnitDecision(
+                    float(value["speak_probability"]),
+                    is_listen=value.get("is_listen"),
+                    end_of_turn=value.get("end_of_turn"),
+                )
+            )
         else:
             pass
         if value["end_of_turn"] or output.eos:
@@ -1124,6 +1429,17 @@ def build_realtime_deployment(
                     "max_slice_nums": session.get("sglang", {}).get(
                         "max_slice_nums", config.vision.max_slice_nums
                     ),
+                    **(
+                        {
+                            "post_audio_instructions": session["sglang"][
+                                "post_audio_instructions"
+                            ]
+                        }
+                        if session.get("sglang", {}).get("post_audio_instructions")
+                        is not None
+                        else {}
+                    ),
+                    **({"tools": session["tools"]} if session.get("tools") else {}),
                 },
             ),
             output_converter=OutputConverter(),
@@ -1158,6 +1474,7 @@ def build_realtime_deployment(
             supports_cancel=True,
             sampling_parameters=tuple(MiniCPMODuplexSampling.model_fields),
             function_names=(DELEGATE_FUNCTION_NAME,),
+            accepts_client_tools=config.sampling.duplex_protocol == "fc",
         ),
         factory,
         limits=runtime_limits_for_pipeline(config),

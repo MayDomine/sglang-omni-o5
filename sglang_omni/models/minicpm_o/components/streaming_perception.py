@@ -213,6 +213,7 @@ class MiniCPMOPerceptionState:
     image_marker_ids: dict[str, int] = field(init=False)
     slot_token_ids: dict[str, int] | None = field(init=False)
     is_open: bool = True
+    fc_mode: bool = False
 
     def __post_init__(self) -> None:
         self.unit_token_id = self.tokenizer.convert_tokens_to_ids("<unit>")
@@ -256,6 +257,8 @@ class MiniCPMOPerceptionState:
         image_encoder: ImageEncoder,
         max_slice_nums: int,
         mel_filter_bank: LogMelFilterBank,
+        post_audio_prompt: str | None = None,
+        fc_mode: bool = False,
     ) -> MiniCPMOPerceptionState:
         state = cls(
             tokenizer=tokenizer,
@@ -264,13 +267,27 @@ class MiniCPMOPerceptionState:
             image_encoder=image_encoder,
             max_slice_nums=max_slice_nums,
             mel_filter_bank=mel_filter_bank,
+            fc_mode=fc_mode,
         )
-        prompt_ids = list(
-            tokenizer.encode(
-                f"<|im_start|>system\n{prompt}\n", add_special_tokens=False
+        if post_audio_prompt is None:
+            prompt_ids = list(
+                tokenizer.encode(
+                    f"<|im_start|>system\n{prompt}\n", add_special_tokens=False
+                )
             )
-        )
-        im_end_ids = list(tokenizer.encode("<|im_end|>", add_special_tokens=False))
+            im_end_ids = list(tokenizer.encode("<|im_end|>", add_special_tokens=False))
+        else:
+            # FC system layering: prefix text, reference audio, then task prompt/tools.
+            prompt_ids = list(
+                tokenizer.encode(
+                    f"<|im_start|>system\n{prompt}", add_special_tokens=False
+                )
+            )
+            im_end_ids = list(
+                tokenizer.encode(
+                    f"{post_audio_prompt}<|im_end|>", add_special_tokens=False
+                )
+            )
         state.prefix_token_ids = list(prompt_ids)
         state.prefix_token_ids.append(
             tokenizer.convert_tokens_to_ids("<|audio_start|>")
@@ -557,7 +574,10 @@ class MiniCPMOPerceptionState:
         add_embeds(audio_embeds)
         if slot_ids is not None:
             token_ids.append(slot_ids["user_audio_slot_end"])
-            token_ids.append(slot_ids["ai_spoken_slot_start"])
+            if not self.fc_mode:
+                token_ids.append(slot_ids["ai_spoken_slot_start"])
+            else:
+                pass
         else:
             pass
         return PerceptionStepPlan(

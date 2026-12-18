@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, fields, is_dataclass
 
 from transformers import PreTrainedTokenizerBase
 
@@ -34,6 +34,32 @@ SLOT_SPECIAL_TOKENS = (
     "<ai_spoken_slot>",
     "</ai_spoken_slot>",
 )
+FC_SPECIAL_TOKENS = (
+    "<input_event_slot>",
+    "</input_event_slot>",
+    "<tool_response_event>",
+    "</tool_response_event>",
+    "<tool_call_id>",
+    "</tool_call_id>",
+    "<|tool_started|>",
+    "<|event_budget_reached|>",
+    "<|tool_response_streaming|>",
+    "<standalone_event>",
+    "</standalone_event>",
+    "<ai_non_spoken_slot>",
+    "</ai_non_spoken_slot>",
+    "<|no_action|>",
+    "<|non_spoken_eos|>",
+    "<|non_spoken_budget_reached|>",
+    "<|non_spoken_hold|>",
+    "<|non_spoken_abort|>",
+    "<think>",
+    "</think>",
+    "<tool_call>",
+    "</tool_call>",
+    "<tool_response>",
+    "</tool_response>",
+)
 
 
 @dataclass(frozen=True)
@@ -44,6 +70,47 @@ class DelegateTokenIds:
     delegate_end: int
     backend_start: int
     backend_end: int
+
+
+@dataclass(frozen=True)
+class FcSpecialTokenIds:
+    """The FC slot protocol vocabulary (tool calling inside the duplex unit)."""
+
+    input_event_slot_start: int
+    input_event_slot_end: int
+    tool_response_event_start: int
+    tool_response_event_end: int
+    tool_call_id_start: int
+    tool_call_id_end: int
+    tool_started: int
+    event_budget_reached: int
+    tool_response_streaming: int
+    standalone_event_start: int
+    standalone_event_end: int
+    ai_non_spoken_slot_start: int
+    ai_non_spoken_slot_end: int
+    no_action: int
+    non_spoken_eos: int
+    non_spoken_budget_reached: int
+    non_spoken_hold: int
+    non_spoken_abort: int
+    think_start: int
+    think_end: int
+    tool_call_start: int
+    tool_call_end: int
+    tool_response_start: int
+    tool_response_end: int
+
+    @property
+    def non_spoken_natural_terminators(self) -> frozenset[int]:
+        return frozenset(
+            {
+                self.no_action,
+                self.non_spoken_eos,
+                self.non_spoken_hold,
+                self.non_spoken_abort,
+            }
+        )
 
 
 @dataclass(frozen=True)
@@ -79,6 +146,30 @@ class MiniCPMOSpecialTokenIds:
     slot_boundary_tokens: frozenset[int]
     # None for a tokenizer without the delegate tokens.
     delegate_tokens: DelegateTokenIds | None
+    # None when the tokenizer has no FC slots; otherwise the FC protocol uses
+    # ai_non_spoken_slot and input_event_slot inside each unit.
+    fc: FcSpecialTokenIds | None
+
+    def protocol_token_ids(self) -> frozenset[int]:
+        """Every special token id the duplex protocol knows, for filtering decoded text."""
+        ids: set[int] = set()
+
+        def add(value: object) -> None:
+            if isinstance(value, bool):
+                return
+            elif isinstance(value, int):
+                ids.add(value)
+            elif isinstance(value, frozenset):
+                ids.update(item for item in value if isinstance(item, int))
+            elif is_dataclass(value):
+                for item in fields(value):
+                    add(getattr(value, item.name))
+            else:
+                pass
+
+        for item in fields(self):
+            add(getattr(self, item.name))
+        return frozenset(ids)
 
 
 def token_id_of(tokenizer: PreTrainedTokenizerBase, token: str) -> int | None:
@@ -103,6 +194,7 @@ def resolve_special_token_ids(
         else:
             resolved.append(token_id)
     slot_token_ids = [token_id_of(tokenizer, token) for token in SLOT_SPECIAL_TOKENS]
+    fc_token_ids = [token_id_of(tokenizer, token) for token in FC_SPECIAL_TOKENS]
     delegate_token_ids = [
         token_id_of(tokenizer, token) for token in DELEGATE_SPECIAL_TOKENS
     ]
@@ -110,6 +202,7 @@ def resolve_special_token_ids(
         delegate_tokens = None
     else:
         delegate_tokens = DelegateTokenIds(*delegate_token_ids)
+    fc_tokens = None if None in fc_token_ids else FcSpecialTokenIds(*fc_token_ids)
 
     (
         unit,
@@ -165,6 +258,7 @@ def resolve_special_token_ids(
             int(token_id) for token_id in slot_token_ids if token_id is not None
         ),
         delegate_tokens=delegate_tokens,
+        fc=fc_tokens,
     )
 
 

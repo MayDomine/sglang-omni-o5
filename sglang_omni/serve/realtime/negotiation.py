@@ -94,9 +94,12 @@ class SessionNegotiation:
             raise ProtocolError("invalid_request", "model differs from deployment")
         elif candidate.get("type", "realtime") != "realtime":
             raise ProtocolError("invalid_request", "session type is unavailable")
-        elif any(
-            tool["name"] not in self.capabilities.function_names
-            for tool in candidate.get("tools", [])
+        elif (
+            not self.capabilities.accepts_client_tools
+            and any(
+                tool["name"] not in self.capabilities.function_names
+                for tool in candidate.get("tools", [])
+            )
         ):
             raise ProtocolError(
                 "not_applicable", "function is unavailable", "session.tools"

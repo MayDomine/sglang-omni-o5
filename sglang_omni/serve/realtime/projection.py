@@ -242,10 +242,19 @@ def project_output(
             arguments=event.arguments,
         )
     elif isinstance(event, UnitDecision):
-        return dict(
+        server_event = dict(
             type="sglang.unit.decision",
             speak_probability=event.speak_probability,
         )
+        if event.is_listen is not None:
+            server_event["is_listen"] = event.is_listen
+        else:
+            pass
+        if event.end_of_turn is not None:
+            server_event["end_of_turn"] = event.end_of_turn
+        else:
+            pass
+        return server_event
     elif isinstance(event, ResponseProgress):
         return dict(
             type="sglang.response.progress",

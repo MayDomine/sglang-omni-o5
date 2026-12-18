@@ -252,6 +252,26 @@ class MiniCPMOThinkerModelRunner(OfflineThinkerModelRunner):
             ]
             hidden_states = request_output.extra["hidden_states"]
             hidden_state_rows = hidden_states.reshape(-1, hidden_states.shape[-1])
+            if data.thinker_state.sampling.duplex_protocol == "fc":
+                pending_token_id = data.pending_unit_token
+                if pending_token_id is not None:
+                    data.talker_conditions.append(
+                        (
+                            pending_token_id,
+                            hidden_state_rows[-1].detach().clone().to("cpu"),
+                            False,
+                        )
+                    )
+                else:
+                    pass
+                if data.thinker_state.fc_step_kind == "fc_spoken_content":
+                    data.generated_unit_ids.append(step_token_ids[-1])
+                    data.pending_unit_token = step_token_ids[-1]
+                else:
+                    data.pending_unit_token = None
+                continue
+            else:
+                pass
             # note (bianyutong): A drafted prefill ran one step per decided token, and each step read the prompt row of the token before it, among the last draft_count + 1 rows.
             for position, sampled_token_id in enumerate(step_token_ids):
                 pending_token_id = data.pending_unit_token

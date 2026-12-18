@@ -158,6 +158,10 @@ class SamplingConfig(TypedDict, total=False):
     log_prob: bool
     talker_temperature: Annotated[float, Field(ge=0, le=2)]
     talker_repetition_penalty: Annotated[float, Field(ge=1)]
+    duplex_protocol: Literal["chat", "fc"]
+    non_spoken_budget_while_listening: Annotated[int, Field(ge=0)]
+    non_spoken_budget_while_speaking: Annotated[int, Field(ge=0)]
+    tts_pad_protocol: Literal["legacy", "revised"]
     talker_top_k: Annotated[
         int, Field(ge=-1), AfterValidator(disabled_or_positive_top_k)
     ]
@@ -239,6 +243,7 @@ class SessionExtension(TypedDict, total=False):
     tts_reference_audio: AudioReference
     max_slice_nums: Annotated[int, Field(ge=1)]
     avatar: AvatarConfig
+    post_audio_instructions: str
 
 
 class FunctionTool(TypedDict, total=False):

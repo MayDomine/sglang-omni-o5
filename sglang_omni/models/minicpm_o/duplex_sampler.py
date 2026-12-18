@@ -147,6 +147,148 @@ def commit_candidate_token(
     return candidate_token_id
 
 
+def fc_draw_token(logits: torch.Tensor, greedy: bool, temperature: float) -> int:
+    if greedy or temperature <= 0:
+        return int(torch.argmax(logits).item())
+    else:
+        pass
+    probabilities = torch.softmax(logits.float() / max(temperature, 1e-5), dim=-1)
+    return int(torch.multinomial(probabilities, 1).item())
+
+
+def fc_sample_step(
+    logits: torch.Tensor,
+    thinker_state: MiniCPMOThinkerSessionState,
+    special_tokens: MiniCPMOSpecialTokenIds,
+) -> int:
+    """One FC protocol token: spoken slot, then the non-spoken slot inside the same unit."""
+    fc = special_tokens.fc
+    assert fc is not None, "the FC protocol needs the FC special tokens"
+    sampling = thinker_state.sampling
+    greedy = sampling.greedy or sampling.temperature <= 0
+    temperature = sampling.temperature
+
+    def emit(token_id: int, kind: str) -> int:
+        thinker_state.fc_step_kind = kind
+        return token_id
+
+    if thinker_state.fc_close_queue:
+        token_id = thinker_state.fc_close_queue.pop(0)
+        if token_id == fc.ai_non_spoken_slot_start:
+            thinker_state.fc_phase = "non_spoken"
+            thinker_state.fc_non_spoken_count = 0
+            return emit(token_id, "fc_force_non_spoken_open")
+        elif fc.ai_non_spoken_slot_end == token_id:
+            thinker_state.fc_phase = "done"
+            thinker_state.fc_non_spoken_ids.append(token_id)
+            return emit(token_id, "fc_stop")
+        elif token_id == fc.non_spoken_budget_reached:
+            thinker_state.fc_non_spoken_ids.append(token_id)
+            return emit(token_id, "fc_non_spoken_term")
+        elif token_id == special_tokens.chunk_eos:
+            return emit(token_id, "fc_force_spoken_eos")
+        else:
+            return emit(token_id, "fc_force_spoken_close")
+    else:
+        pass
+
+    if thinker_state.fc_phase in ("idle", "spoken"):
+        thinker_state.fc_phase = "spoken"
+        if thinker_state.fc_spoken_count == 0:
+            pair = torch.softmax(
+                torch.stack(
+                    [
+                        logits[special_tokens.listen],
+                        logits[special_tokens.speak],
+                    ]
+                ).float(),
+                dim=-1,
+            )
+            thinker_state.speak_probability = float(pair[1])
+        else:
+            pass
+        token_id = fc_draw_token(logits, greedy, temperature)
+        thinker_state.fc_spoken_ids.append(token_id)
+        thinker_state.fc_spoken_count += 1
+        if token_id == special_tokens.listen:
+            thinker_state.fc_is_listen = True
+            thinker_state.fc_close_queue = [
+                special_tokens.ai_spoken_slot_end,
+                fc.ai_non_spoken_slot_start,
+            ]
+            return emit(token_id, "fc_spoken_listen")
+        elif token_id == special_tokens.speak:
+            thinker_state.fc_is_speaking = True
+            return emit(token_id, "fc_spoken_speak")
+        elif token_id == special_tokens.turn_eos:
+            thinker_state.fc_turn_eos = True
+            thinker_state.fc_close_queue = [
+                special_tokens.chunk_eos,
+                special_tokens.ai_spoken_slot_end,
+                fc.ai_non_spoken_slot_start,
+            ]
+            return emit(token_id, "fc_spoken_turn_eos")
+        elif token_id == special_tokens.chunk_eos:
+            thinker_state.fc_close_queue = [
+                special_tokens.ai_spoken_slot_end,
+                fc.ai_non_spoken_slot_start,
+            ]
+            return emit(token_id, "fc_spoken_term")
+        elif token_id == special_tokens.tts_pad:
+            if sampling.tts_pad_protocol == "legacy":
+                thinker_state.fc_close_queue = [
+                    special_tokens.ai_spoken_slot_end,
+                    fc.ai_non_spoken_slot_start,
+                ]
+            else:
+                pass
+            return emit(token_id, "fc_spoken_content")
+        elif token_id == special_tokens.ai_spoken_slot_end:
+            thinker_state.fc_close_queue = [fc.ai_non_spoken_slot_start]
+            return emit(token_id, "fc_spoken_close")
+        else:
+            if thinker_state.fc_spoken_count >= sampling.max_new_tokens_per_unit:
+                thinker_state.fc_close_queue = [
+                    special_tokens.chunk_eos,
+                    special_tokens.ai_spoken_slot_end,
+                    fc.ai_non_spoken_slot_start,
+                ]
+            else:
+                pass
+            return emit(token_id, "fc_spoken_content")
+    else:
+        pass
+
+    if thinker_state.fc_phase == "non_spoken":
+        token_id = fc_draw_token(logits, greedy, temperature)
+        thinker_state.fc_non_spoken_ids.append(token_id)
+        if token_id == fc.ai_non_spoken_slot_end:
+            thinker_state.fc_phase = "done"
+            return emit(token_id, "fc_stop")
+        elif token_id in fc.non_spoken_natural_terminators:
+            thinker_state.fc_close_queue = [fc.ai_non_spoken_slot_end]
+            return emit(token_id, "fc_non_spoken_term")
+        else:
+            thinker_state.fc_non_spoken_count += 1
+            budget = (
+                sampling.non_spoken_budget_while_speaking
+                if thinker_state.fc_is_speaking
+                else sampling.non_spoken_budget_while_listening
+            )
+            if budget is not None and thinker_state.fc_non_spoken_count >= budget:
+                thinker_state.fc_close_queue = [
+                    fc.non_spoken_budget_reached,
+                    fc.ai_non_spoken_slot_end,
+                ]
+            else:
+                pass
+            return emit(token_id, "fc_non_spoken_content")
+    else:
+        pass
+
+    raise RuntimeError(f"invalid FC phase: {thinker_state.fc_phase!r}")
+
+
 def duplex_sample_batch(
     logits: torch.Tensor,
     thinker_states: list[MiniCPMOThinkerSessionState],
@@ -167,7 +309,11 @@ def duplex_sample_batch(
     undecided_rows: list[int] = []
     for row, thinker_state in enumerate(thinker_states):
         sampling = thinker_state.sampling
-        if generation_steps[row] >= sampling.max_new_tokens_per_unit - 1:
+        if sampling.duplex_protocol == "fc":
+            decided_token_ids[row] = fc_sample_step(
+                logits[row], thinker_state, special_tokens
+            )
+        elif generation_steps[row] >= sampling.max_new_tokens_per_unit - 1:
             decided_token_ids[row] = special_tokens.chunk_eos
         elif generation_steps[row] == 0 and listen_forced_flags[row]:
             decided_token_ids[row] = special_tokens.listen

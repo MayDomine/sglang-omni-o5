@@ -66,6 +66,22 @@ class MiniCPMOThinkerSessionState:
     # note (cuzmi): The client ran the task whatever became of the reply, so its result waits for the model's next idle unit through any stop.
     backend_token_ids: list[int] = field(default_factory=list)
     draft_token_ids: list[int] = field(default_factory=list)
+    # note: FC (O5 agent slot protocol) session and per-unit state.
+    fc_tools: list[dict] = field(default_factory=list)
+    fc_pending_events: list[dict] = field(default_factory=list)
+    fc_call_serial: int = 0
+    fc_phase: str = "idle"
+    fc_close_queue: list[int] = field(default_factory=list)
+    fc_spoken_count: int = 0
+    fc_non_spoken_count: int = 0
+    fc_is_listen: bool = False
+    fc_is_speaking: bool = False
+    fc_turn_eos: bool = False
+    fc_spoken_ids: list[int] = field(default_factory=list)
+    fc_non_spoken_ids: list[int] = field(default_factory=list)
+    fc_step_kind: str = ""
+    fc_in_tool_call: bool = False
+    fc_tool_call_buf: list[int] = field(default_factory=list)
 
     def drop_units(
         self, drop_order: Iterable[int], next_unit_start: int, target_start: int

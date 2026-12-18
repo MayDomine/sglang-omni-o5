@@ -145,6 +145,7 @@ class PerceptionHooks(BatchedSessionHooks):
         return self.reference_embeds_cache[reference_key]
 
     def open(self, session_identity: SessionIdentity, request: OmniRequest) -> None:
+        fc_mode = request.params.get("duplex_protocol") == "fc"
         self.states[session_identity] = MiniCPMOPerceptionState.open(
             tokenizer=self.tokenizer,
             processor=self.processor,
@@ -156,6 +157,12 @@ class PerceptionHooks(BatchedSessionHooks):
             image_encoder=self.image_encoder,
             max_slice_nums=request.params["max_slice_nums"],
             mel_filter_bank=self.mel_filter_bank,
+            post_audio_prompt=(
+                request.params.get("post_audio_instructions") or ""
+                if fc_mode
+                else None
+            ),
+            fc_mode=fc_mode,
         )
 
     def append_batch(self, appends: list[SessionAppend]) -> list[StagePayload]:
@@ -338,6 +345,7 @@ class SpeechHooks(BatchedSessionHooks):
         is_speech_cut: bool,
         eos: bool,
         is_partial_unit: bool = False,
+        tool_calls: list[dict] = (),
     ) -> None:
         chunk, context = append.chunk, append.context
         state = self.states[context.session_identity]
@@ -364,6 +372,7 @@ class SpeechHooks(BatchedSessionHooks):
             is_speech_cut=is_speech_cut,
             is_partial_unit=is_partial_unit,
             delegates=delegates,
+            tool_calls=list(tool_calls),
         )
         if talker_result.get("speak_probability") is not None:
             # note (MayDomine): Forward the thinker's P(speak) for offline threshold sweeps; absent on the legacy path.
@@ -449,6 +458,7 @@ class SpeechHooks(BatchedSessionHooks):
                 end_of_turn=is_turn_end[index],
                 is_speech_cut=talker_result["is_speech_cut"],
                 eos=appends[index].chunk.eos,
+                tool_calls=talker_result.get("tool_calls") or [],
             )
             appends[index].payload.data = None
 

@@ -113,6 +113,11 @@ class MiniCPMODuplexSampling(BaseModel):
     # protocol is not carried here, so the slot variant stays unimplemented.
     talker_temperature: float = Field(default=0.8, ge=0, le=2)
     talker_repetition_penalty: float = Field(default=1.05, ge=1)
+    # note: FC is the O5 agent slot protocol (ai_non_spoken_slot / input_event_slot).
+    duplex_protocol: Literal["chat", "fc"] = "chat"
+    non_spoken_budget_while_listening: int = Field(default=45, ge=0)
+    non_spoken_budget_while_speaking: int = Field(default=25, ge=0)
+    tts_pad_protocol: Literal["legacy", "revised"] = "revised"
 
 
 class MiniCPMODuplexVision(BaseModel):
