@@ -442,6 +442,10 @@ def test_duplex_settings_select_decode_graphs_without_compile(
         "disable_cuda_graph"
         not in MiniCPMOThinkerEngineBuilder().generation_defaults(dtype="bfloat16")
     )
+    assert (
+        "disable_radix_cache"
+        not in MiniCPMOThinkerEngineBuilder().generation_defaults(dtype="bfloat16")
+    )
 
 
 @pytest.mark.parametrize(

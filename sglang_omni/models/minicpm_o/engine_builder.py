@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Build the native duplex thinker on the shared generation engine."""
 
+import logging
+from collections.abc import Mapping
 from typing import ClassVar
 
 from sglang.srt.arg_groups.model_override_base import resolved_view
@@ -8,7 +10,12 @@ from sglang.srt.configs.model_config import ModelConfig
 from sglang.srt.hf_transformers import get_tokenizer
 from sglang.srt.mem_cache.allocator.base import BaseTokenToKVPoolAllocator
 from sglang.srt.mem_cache.base_prefix_cache import BasePrefixCache
-from sglang.srt.mem_cache.memory_pool import KVCache, MHATokenToKVPool, ReqToTokenPool
+from sglang.srt.mem_cache.memory_pool import (
+    HybridLinearKVPool,
+    KVCache,
+    MHATokenToKVPool,
+    ReqToTokenPool,
+)
 from sglang.srt.models.registry import ModelRegistry
 from sglang.srt.server_args import ServerArgs
 from transformers import PreTrainedTokenizerBase
@@ -19,6 +26,7 @@ from sglang_omni.models.minicpm_o.components.sglang_thinker import (
 )
 from sglang_omni.models.minicpm_o.hf_config import (
     MiniCPMOConfig,
+    checkpoint_uses_hybrid_backbone,
     is_qwen3_5_moe_backbone,
     register_minicpm_o_hf_config,
     text_config_dict,
@@ -44,6 +52,8 @@ from sglang_omni.scheduling.generation_batch_policy import (
 from sglang_omni.scheduling.omni_scheduler import OmniScheduler
 from sglang_omni.scheduling.sglang_backend.output_processor import SGLangOutputProcessor
 
+logger = logging.getLogger(__name__)
+
 
 def install_hybrid_text_config() -> None:
     """Make a hybrid checkpoint's text config an sglang config, not a plain one.
@@ -54,7 +64,11 @@ def install_hybrid_text_config() -> None:
     lives here, on the construction side, so that module keeps its property and
     the registry still recognises the model.
     """
-    if getattr(MiniCPMOConfig, "_hybrid_text_config_installed", False):
+    if getattr(
+        MiniCPMOConfig,
+        "_hybrid_text_config_installed",  # noqa: leading-underscore
+        False,
+    ):
         return
     else:
         pass
@@ -69,21 +83,32 @@ def install_hybrid_text_config() -> None:
             return plain_get_text_config(self, decoder)
 
     MiniCPMOConfig.get_text_config = hybrid_get_text_config
-    MiniCPMOConfig._hybrid_text_config_installed = True
+    MiniCPMOConfig._hybrid_text_config_installed = True  # noqa: leading-underscore
 
 
 def check_window_kv_cache(window: MiniCPMODuplexWindow, kv_cache: KVCache) -> None:
     """Refuse a thinker window over a KV cache whose token rows a cut cannot move in place."""
     # note (0xtoward): A quantized KV recipe reads back a dequantized copy, and other layouts or pools hold no token rows to move.
-    if window.sliding_window_mode != "off" and (
-        type(kv_cache) is not MHATokenToKVPool
-        or kv_cache.is_quantized_kv_cache
-        or kv_cache.kv_cache_layout != "nhd"
+    # note (MayDomine): A hybrid pool holds its full-attention KV rows in full_kv_pool; replay cuts release the session instead, so they move no rows.
+    if window.sliding_window_mode == "off" or (
+        isinstance(kv_cache, HybridLinearKVPool) and window.cut_strategy == "replay"
+    ):
+        return
+    else:
+        pass
+    checked = (
+        kv_cache.full_kv_pool if isinstance(kv_cache, HybridLinearKVPool) else kv_cache
+    )
+    if (
+        type(checked) is not MHATokenToKVPool
+        or checked.is_quantized_kv_cache
+        or checked.kv_cache_layout != "nhd"
     ):
         raise ValueError(
             f"window.sliding_window_mode {window.sliding_window_mode} moves retained thinker KV "
             "in place, which needs a bf16 or fp8 KV cache in the NHD layout; got "
-            f"{type(kv_cache).__name__}. Serve this cache with --window.sliding_window_mode off."
+            f"{type(kv_cache).__name__}. Serve this cache with --window.sliding_window_mode off "
+            "or --window.cut_strategy replay on a hybrid backbone."
         )
     else:
         pass
@@ -106,11 +131,13 @@ class MiniCPMOThinkerEngineBuilder(SGLangGenerationEngineBuilder):
     ) -> None:
         self.window = window
         self.is_draft_enabled = False
+        self.hybrid_backbone = False
+        self.server_args_overrides: Mapping[str, object] = {}
 
     def generation_defaults(
         self, *, dtype: str
     ) -> dict[str, str | int | float | bool | list[int]]:
-        return dict(
+        defaults: dict[str, str | int | float | bool | list[int]] = dict(
             max_running_requests=4,
             dtype=dtype,
             enable_streaming_session=True,
@@ -130,6 +157,13 @@ class MiniCPMOThinkerEngineBuilder(SGLangGenerationEngineBuilder):
                 DUPLEX_PREFILL_CUDA_GRAPH_MAX_TOKENS
             ),
         )
+        if self.hybrid_backbone:
+            # note (MayDomine): SGLang's radix cache restores attention KV but not the
+            # hybrid linear-attention state, so a hybrid backbone must serve without it.
+            defaults["disable_radix_cache"] = True
+        else:
+            pass
+        return defaults
 
     def adjust_overrides(self, overrides: dict[str, object]) -> None:
         # note (bianyutong): the thinker drafts in its own code, so its algorithm leaves before SGLang's server args.
@@ -138,6 +172,22 @@ class MiniCPMOThinkerEngineBuilder(SGLangGenerationEngineBuilder):
             self.is_draft_enabled = True
         else:
             self.is_draft_enabled = False
+        if self.hybrid_backbone:
+            if self.server_args_overrides.get("disable_radix_cache") is False:
+                raise ValueError(
+                    "MiniCPM-o hybrid backbone needs disable_radix_cache=True: "
+                    "SGLang's radix cache restores attention KV but not linear-attention state"
+                )
+            else:
+                pass
+            overrides["disable_radix_cache"] = True
+            logger.info(
+                "MiniCPM-o thinker: hybrid linear-attention backbone detected; "
+                "setting disable_radix_cache=True because radix cache cannot restore "
+                "linear-attention state"
+            )
+        else:
+            pass
 
     def validate_before_infrastructure(self, server_args: ServerArgs) -> None:
         """With drafts on, refuse a chunked prefill, which would split a unit's prefill, before loading weights."""
@@ -160,6 +210,7 @@ class MiniCPMOThinkerEngineBuilder(SGLangGenerationEngineBuilder):
         register_minicpm_o_hf_config()
         install_hybrid_text_config()
         ModelRegistry.models["MiniCPMO"] = MiniCPMOThinkerForCausalLM
+        self.hybrid_backbone = checkpoint_uses_hybrid_backbone(checkpoint_dir)
         self.tokenizer = get_tokenizer(checkpoint_dir, trust_remote_code=True)
 
     def make_model_runner(
@@ -169,15 +220,35 @@ class MiniCPMOThinkerEngineBuilder(SGLangGenerationEngineBuilder):
 
     def make_adapters(self, model: MiniCPMOThinkerForCausalLM) -> tuple[None, None]:
         hybrid = is_qwen3_5_moe_backbone(model.root_config)
+        if hybrid:
+            # note (MayDomine): a hybrid backbone's full-attention layers own the RoPE
+            # embeddings; the first one is shared by every full-attention layer.
+            rotary_embedding = next(
+                (
+                    layer.rotary_emb
+                    for layer in model.model.layers
+                    if getattr(layer, "rotary_emb", None) is not None
+                ),
+                None,
+            )
+            if (
+                rotary_embedding is None
+                and self.window.sliding_window_mode != "off"
+                and self.window.cut_strategy == "kv_only"
+            ):
+                raise ValueError(
+                    "MiniCPM-o hybrid thinker window needs a full-attention layer's "
+                    "RoPE embedding to shift retained keys"
+                )
+            else:
+                pass
+        else:
+            rotary_embedding = model.model.layers[0].self_attn.rotary_emb
         self.adapter = ThinkerAdapter(
             self.tokenizer,
             model.config.vocab_size,
             window=self.window,
-            # note (MayDomine): A hybrid backbone has no dense first-layer rotary
-            # embedding; a history cut releases its caches and re-prefills.
-            rotary_embedding=(
-                None if hybrid else model.model.layers[0].self_attn.rotary_emb
-            ),
+            rotary_embedding=rotary_embedding,
             random_seed=self.random_seed,
             is_draft_enabled=self.is_draft_enabled,
         )
@@ -199,13 +270,10 @@ class MiniCPMOThinkerEngineBuilder(SGLangGenerationEngineBuilder):
         model_config: ModelConfig,
     ) -> tuple[OmniScheduler, MiniCPMOThinkerModelRunner]:
         self.random_seed = resolved_view(server_args).random_seed
-        if is_qwen3_5_moe_backbone(model.root_config):
-            # note (MayDomine): A hybrid cache carries recurrent state beside attention KV, and a
-            # history cut rebuilds that state instead of moving token rows, so the window's
-            # in-place requirement does not describe this pool.
-            pass
-        else:
-            check_window_kv_cache(self.window, token_to_kv_pool_allocator.get_kvcache())
+        # note (MayDomine): A hybrid cache carries recurrent state beside attention KV,
+        # and the window's in-place cut moves only the backing full-attention KV rows;
+        # the check looks at that backing pool.
+        check_window_kv_cache(self.window, token_to_kv_pool_allocator.get_kvcache())
         output_proc = SGLangOutputProcessor(capture_hidden=True)
         return super().build_runtime(
             model_worker=model_worker,

@@ -173,6 +173,20 @@ class MiniCPMODuplexWindow(BaseModel):
     sliding_window_mode: Literal["off", "basic"] = "basic"
     basic_window_high_tokens: int = Field(default=8000, ge=1)
     basic_window_low_tokens: int = Field(default=6000, ge=1)
+    cut_strategy: Literal["kv_only", "replay"] = "kv_only"
+    """How a history cut or reply rewind rebuilds a hybrid thinker's history.
+
+    kv_only follows the checkpoint's window cut: it drops the cut units from the
+    full-attention KV rows in place, re-encodes the retained keys at their new positions and
+    leaves the linear-attention recurrent and convolution state as it was. The next unit
+    extends the session without re-prefilling, at the cost of a linear-attention state that
+    still remembers the dropped tokens (exactly as the checkpoint does).
+
+    replay releases the session's attention KV and linear-attention state and
+    re-prefills every retained token on the next unit. It is exact for the recurrent state
+    but pays a full retained-history prefill after each cut; use it where that state
+    approximation matters more than the latency.
+    """
 
     @model_validator(mode="after")
     def check_watermarks(self) -> "MiniCPMODuplexWindow":

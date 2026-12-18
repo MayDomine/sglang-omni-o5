@@ -267,6 +267,14 @@ class ARSessionAdapter:
         """Re-encode each cached key distances[i] positions earlier, in its dtype."""
         raise NotImplementedError
 
+    def cuts_hybrid_history_in_place(self) -> bool:
+        """Whether a cut on a hybrid cache moves its full-attention KV in place and keeps the linear-attention state.
+
+        A false adapter releases the hybrid session's KV and recurrent state, so the next
+        unit re-prefills the kept history.
+        """
+        return False
+
     def result(
         self, session_identity: SessionIdentity, request_data: SGLangARRequestData
     ) -> StagePayload:
@@ -478,7 +486,7 @@ class ARSessionBridge:
             pass
 
     def rewind_streaming_session(self, session_id: str, kept_token_count: int) -> None:
-        """Rewind the native session to its first kept_token_count tokens, a prefix of the last unit's prompt that ends between units: the last request's generated tokens, the session's committed array lengths, its KV record and the retained spans shrink together, so the next unit extends the kept tokens without a re-prefill; a hybrid cache instead releases its record and recurrent state, so the next unit re-prefills the kept tokens."""
+        """Rewind the native session to its first kept_token_count tokens, a prefix of the last unit's prompt that ends between units: the last request's generated tokens, the session's committed array lengths, its KV record and the retained spans shrink together, so the next unit extends the kept tokens without a re-prefill; a replay hybrid cache instead releases its record and recurrent state, so the next unit re-prefills the kept tokens."""
         native_session = self.bridge_scheduler.session_controller.get(session_id)
         [last_request] = native_session.turns.values()
         session = self.sessions[session_id]
@@ -500,13 +508,17 @@ class ARSessionBridge:
             native_session.committed_origin_len = kept_token_count
             native_session.committed_unpadded_len = kept_token_count
             native_session.committed_fill_len = kept_token_count
-            if isinstance(
-                self.bridge_scheduler.req_to_token_pool, HybridReqToTokenPool
+            if (
+                isinstance(
+                    self.bridge_scheduler.req_to_token_pool, HybridReqToTokenPool
+                )
+                and not self.adapter.cuts_hybrid_history_in_place()
             ):
-                # note (MayDomine): A token rewind cannot rewind recurrent state, so the slot's attention KV and linear-attention state are released together and the next unit re-prefills the kept history.
+                # note (MayDomine): A replay hybrid rewind cannot truncate recurrent state, so the slot's attention KV and linear-attention state are released together and the next unit re-prefills the kept history.
                 self.bridge_scheduler.tree_cache.release_session(session_id)
             else:
                 # note (bianyutong): A failed forward's release drops the session's KV record; the next input still rewinds the retained tokens.
+                # note (MayDomine): An in-place hybrid rewind truncates the attention KV row and keeps the linear-attention state as it is, which still covers the dropped tail.
                 record = self.bridge_scheduler.tree_cache.session_records().get(
                     session_id
                 )
@@ -663,10 +675,14 @@ class ARSessionBridge:
             native_session.session_id
         )
         # note (0xtoward): After an abort the session holds no KV, and the next unit re-prefills the shortened ids.
-        if isinstance(self.bridge_scheduler.req_to_token_pool, HybridReqToTokenPool):
-            # note (MayDomine): Removing interior tokens invalidates every later recurrent state, so the session releases both its attention KV and linear-attention state and the next unit re-prefills the retained tokens.
+        hybrid = isinstance(
+            self.bridge_scheduler.req_to_token_pool, HybridReqToTokenPool
+        )
+        if hybrid and not self.adapter.cuts_hybrid_history_in_place():
+            # note (MayDomine): A replay hybrid cut invalidates every later recurrent state, so the session releases both its attention KV and linear-attention state and the next unit re-prefills the retained tokens.
             self.bridge_scheduler.tree_cache.release_session(native_session.session_id)
         elif record is not None and record.holds_kv:
+            # note (MayDomine): An in-place hybrid cut moves only the full-attention KV rows and their positions; the linear-attention state stays as the checkpoint's window cut leaves it.
             cut_retained_kv(
                 self.bridge_scheduler.tree_cache,
                 self.bridge_scheduler.token_to_kv_pool_allocator.get_kvcache(),
@@ -675,6 +691,9 @@ class ARSessionBridge:
                 self.adapter.shift_key_positions,
                 draft_kv=self.draft_kv,
             )
+        elif hybrid:
+            # A hybrid slot without a KV row still holds a state slot; release it so the next unit starts clean.
+            self.bridge_scheduler.tree_cache.release_session(native_session.session_id)
         else:
             pass
         session.embedding_spans = [

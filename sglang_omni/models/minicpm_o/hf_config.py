@@ -104,6 +104,21 @@ def is_qwen3_5_moe_backbone(config: PretrainedConfig) -> bool:
     return getattr(config, "text_model_type", None) == QWEN3_5_MOE_BACKBONE
 
 
+def checkpoint_uses_hybrid_backbone(checkpoint_dir: str | os.PathLike) -> bool:
+    """Whether a local checkpoint declares the hybrid linear-attention text backbone.
+
+    A checkpoint name that is not a local directory reads False here; callers that need
+    the backbone class of such a checkpoint still resolve the loaded model's config.
+    """
+    if not (Path(checkpoint_dir) / "config.json").is_file():
+        return False
+    else:
+        pass
+    return is_qwen3_5_moe_backbone(
+        MiniCPMOConfig.from_pretrained(str(checkpoint_dir), local_files_only=True)
+    )
+
+
 def full_attention_interval(layer_types: object) -> int | None:
     """Return the N whose every Nth layer is full attention, or None when the layout differs.
 
@@ -111,16 +126,22 @@ def full_attention_interval(layer_types: object) -> int | None:
     """
     if not isinstance(layer_types, (list, tuple)) or not layer_types:
         return None
+    else:
+        pass
     full_layers = [
         index for index, kind in enumerate(layer_types) if kind == FULL_ATTENTION_LAYER
     ]
     if not full_layers:
         return None
+    else:
+        pass
     for interval in range(1, len(layer_types) + 1):
         if [
             index for index in range(len(layer_types)) if (index + 1) % interval == 0
         ] == full_layers:
             return interval
+        else:
+            pass
     return None
 
 

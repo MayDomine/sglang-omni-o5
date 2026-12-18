@@ -35,6 +35,7 @@ from sglang_omni.models.minicpm_o.components.token2wav.vocoder import (
 )
 from sglang_omni.models.minicpm_o.hf_config import (
     MiniCPMOConfig,
+    checkpoint_uses_hybrid_backbone,
     is_qwen3_5_moe_backbone,
     register_minicpm_o_hf_config,
 )
@@ -668,6 +669,22 @@ def create_sglang_thinker_executor_from_config(
         sampling_backend="pytorch",
     )
     overrides.setdefault("trust_remote_code", False)
+    if checkpoint_uses_hybrid_backbone(model_path):
+        if (server_args_overrides or {}).get("disable_radix_cache") is False:
+            raise ValueError(
+                "MiniCPM-o hybrid backbone needs disable_radix_cache=True: "
+                "SGLang's radix cache restores attention KV but not linear-attention state"
+            )
+        else:
+            pass
+        overrides["disable_radix_cache"] = True
+        logger.info(
+            "MiniCPM-o thinker: hybrid linear-attention backbone detected; "
+            "setting disable_radix_cache=True because radix cache cannot restore "
+            "linear-attention state"
+        )
+    else:
+        pass
     overrides["tp_size"] = tp_size
     draft_model_path = overrides.get("speculative_draft_model_path")
     speculative_algorithm = SpeculativeAlgorithm.from_string(

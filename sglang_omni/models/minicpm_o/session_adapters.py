@@ -132,16 +132,19 @@ class ThinkerAdapter(ARSessionAdapter):
         random_seed: int,
         is_draft_enabled: bool,
     ) -> None:
-        # note (MayDomine): a hybrid backbone passes no rotary embedding and
-        # rebuilds its recurrent state by re-prefilling after a cut, so the
-        # full-width neox requirement applies only to the dense key shift.
+        # note (MayDomine): the dense backbone uses full-width neox RoPE; a hybrid
+        # backbone rotates only the first rotary_dim of each head.
         if rotary_embedding is None:
-            pass
-        else:
             assert (
-                rotary_embedding.is_neox_style
-                and rotary_embedding.rotary_dim == rotary_embedding.head_size
-            ), "the thinker window shifts keys with full-width neox RoPE"
+                window.sliding_window_mode == "off" or window.cut_strategy == "replay"
+            ), (
+                "the thinker window shifts retained keys with the backbone's neox RoPE; "
+                "none was found"
+            )
+        else:
+            assert rotary_embedding.is_neox_style and (
+                0 < rotary_embedding.rotary_dim <= rotary_embedding.head_size
+            ), "the thinker window shifts keys with neox RoPE"
         self.tokenizer: PreTrainedTokenizerBase = tokenizer
         self.vocab_size: int = vocab_size
         self.window: MiniCPMODuplexWindow = window
@@ -549,26 +552,36 @@ class ThinkerAdapter(ARSessionAdapter):
             pass
         return removed_token_count
 
+    def cuts_hybrid_history_in_place(self) -> bool:
+        """The hybrid thinker cuts KV only by default; window.cut_strategy replay releases and re-prefills instead."""
+        return self.window.cut_strategy == "kv_only"
+
     def shift_key_positions(
         self, keys: torch.Tensor, distances: torch.Tensor
     ) -> torch.Tensor:
         assert (
             self.rotary_embedding is not None
-        ), "a hybrid thinker rebuilds history state by re-prefill, not by shifting keys"
+        ), "the thinker window shifts retained keys with the backbone's neox RoPE"
+        rotary_dim = self.rotary_embedding.rotary_dim
         cosine, sine = (
             self.rotary_embedding.cos_sin_cache[distances]
             .to(torch.float32)
             .unsqueeze(1)
             .chunk(2, dim=-1)
         )
-        first_half, second_half = keys.to(torch.float32).chunk(2, dim=-1)
-        return torch.cat(
+        rotating, passed = keys[..., :rotary_dim], keys[..., rotary_dim:]
+        first_half, second_half = rotating.to(torch.float32).chunk(2, dim=-1)
+        shifted = torch.cat(
             (
                 first_half * cosine + second_half * sine,
                 second_half * cosine - first_half * sine,
             ),
             dim=-1,
         ).to(keys.dtype)
+        if passed.shape[-1]:
+            return torch.cat((shifted, passed), dim=-1)
+        else:
+            return shifted
 
     def result(
         self, session_identity: SessionIdentity, data: DuplexUnitRequestData

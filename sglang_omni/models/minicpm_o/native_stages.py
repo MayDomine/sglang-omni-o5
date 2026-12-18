@@ -536,12 +536,14 @@ def create_thinker_scheduler(
     ] = DEFAULT_WINDOW_SETTINGS.sliding_window_mode,
     basic_window_high_tokens: int = DEFAULT_WINDOW_SETTINGS.basic_window_high_tokens,
     basic_window_low_tokens: int = DEFAULT_WINDOW_SETTINGS.basic_window_low_tokens,
+    cut_strategy: Literal["kv_only", "replay"] = DEFAULT_WINDOW_SETTINGS.cut_strategy,
 ) -> OmniScheduler:
     builder = MiniCPMOThinkerEngineBuilder(
         window=MiniCPMODuplexWindow(
             sliding_window_mode=sliding_window_mode,
             basic_window_high_tokens=basic_window_high_tokens,
             basic_window_low_tokens=basic_window_low_tokens,
+            cut_strategy=cut_strategy,
         )
     )
     if kv_cache_tokens is None:

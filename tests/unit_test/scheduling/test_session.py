@@ -1744,6 +1744,100 @@ def test_ar_bridge_hybrid_history_cut_releases_the_slot_without_rotating_keys() 
     ) == [*FIRST_UNIT_IDS, *SECOND_UNIT_IDS]
 
 
+def test_ar_bridge_hybrid_rewind_truncates_kv_when_kv_only() -> None:
+    """A kv_only hybrid rewind keeps the slot and its recurrent state, truncates the attention KV record and lets the next unit reuse the kept prefix."""
+    session, prompt_length = spoken_native_session()
+    record = ReqKvInfo(
+        req_pool_idx=0,
+        kv_committed_len=prompt_length + COMMITTED_PAST_PROMPT,
+        kv_allocated_len=prompt_length + ALLOCATED_PAST_PROMPT,
+    )
+    bridge, unit, payload = rewinding_bridge(
+        session,
+        record,
+        prompt_length,
+        [FIRST_UNIT_AUDIO_SPAN, SECOND_UNIT_AUDIO_SPAN],
+    )
+    bridge.bridge_scheduler.req_to_token_pool = Mock(spec=HybridReqToTokenPool)
+    bridge.adapter.cuts_hybrid_history_in_place = Mock(return_value=True)
+
+    assert bridge.prepare_unit(unit, payload) is False
+
+    bridge.bridge_scheduler.tree_cache.release_session.assert_not_called()
+    third, match, freed = rewound_third_unit(session, record)
+    assert match.device_prefix_len == prompt_length
+    assert freed == [(prompt_length, prompt_length + ALLOCATED_PAST_PROMPT)]
+    assert (record.kv_committed_len, record.kv_allocated_len) == (
+        prompt_length,
+        prompt_length,
+    )
+    assert list(third.origin_input_ids) == [
+        *FIRST_UNIT_IDS,
+        *FIRST_UNIT_OUTPUT_IDS,
+        *SECOND_UNIT_IDS,
+        *THIRD_UNIT_IDS,
+    ]
+
+
+def test_ar_bridge_hybrid_history_cut_moves_full_attention_kv_when_kv_only() -> None:
+    """A kv_only hybrid history cut moves its full-attention KV rows in place, keeps the recurrent state slot, and does not release the session."""
+    session, prompt_length = spoken_native_session()
+    record = ReqKvInfo(
+        req_pool_idx=0,
+        cache_protected_len=0,
+        kv_committed_len=prompt_length + COMMITTED_PAST_PROMPT,
+        kv_allocated_len=prompt_length + ALLOCATED_PAST_PROMPT,
+        mamba_pool_idx=torch.tensor([2]),
+    )
+
+    class FakeHybridKVPool:
+        def __init__(self) -> None:
+            self.full_attention_layer_id_mapping = {3: 0, 7: 1}
+            self.size = 16
+            self.page_size = 1
+            self.key_buffer = [torch.zeros(17, 1, 2) for _ in range(2)]
+            self.value_buffer = [torch.ones(17, 1, 2) for _ in range(2)]
+
+        def get_key_buffer(self, layer_id: int) -> torch.Tensor:
+            return self.key_buffer[self.full_attention_layer_id_mapping[layer_id]]
+
+        def get_value_buffer(self, layer_id: int) -> torch.Tensor:
+            return self.value_buffer[self.full_attention_layer_id_mapping[layer_id]]
+
+    bridge, _, _ = rewinding_bridge(session, record, prompt_length, [])
+    freed: list[tuple[int, int]] = []
+    request_rows = torch.arange(1, 17, dtype=torch.int32).view(1, -1)
+    tree_cache = SimpleNamespace(
+        page_size=1,
+        session_records=lambda: {NATIVE_SESSION_ID: record},
+        release_session=Mock(),
+        free_kv_row=lambda kv, ranges: freed.extend(ranges),
+        req_to_token_pool=SimpleNamespace(req_to_token=request_rows),
+    )
+    bridge.bridge_scheduler.tree_cache = tree_cache
+    bridge.bridge_scheduler.req_to_token_pool = Mock(spec=HybridReqToTokenPool)
+    bridge.bridge_scheduler.token_to_kv_pool_allocator = SimpleNamespace(
+        get_kvcache=lambda: FakeHybridKVPool()
+    )
+    bridge.adapter.cuts_hybrid_history_in_place = Mock(return_value=True)
+    bridge.adapter.shift_key_positions = Mock(side_effect=lambda keys, distances: keys)
+    cut = HistoryCut(
+        ((len(FIRST_UNIT_IDS), len(FIRST_UNIT_IDS) + len(FIRST_UNIT_OUTPUT_IDS)),)
+    )
+
+    bridge.drop_history(bridge.sessions[NATIVE_SESSION_ID], session, cut)
+
+    tree_cache.release_session.assert_not_called()
+    assert bridge.adapter.shift_key_positions.call_count == 2
+    assert all(
+        torch.equal(call.args[1], torch.tensor([3] * 6))
+        for call in bridge.adapter.shift_key_positions.call_args_list
+    )
+    assert freed == [(9, prompt_length + ALLOCATED_PAST_PROMPT)]
+    assert (record.kv_committed_len, record.kv_allocated_len) == (9, 9)
+    assert record.mamba_pool_idx is not None and int(record.mamba_pool_idx[0]) == 2
+
+
 @pytest.mark.parametrize(
     "kept_token_count",
     [9, 0, 2],
