@@ -26,6 +26,14 @@ REQUIRED_SPECIAL_TOKENS = (
     "<|audio_end|>",
 )
 DELEGATE_SPECIAL_TOKENS = ("<delegate>", "</delegate>", "<backend>", "</backend>")
+SLOT_SPECIAL_TOKENS = (
+    "<user_video_slot>",
+    "</user_video_slot>",
+    "<user_audio_slot>",
+    "</user_audio_slot>",
+    "<ai_spoken_slot>",
+    "</ai_spoken_slot>",
+)
 
 
 @dataclass(frozen=True)
@@ -59,6 +67,16 @@ class MiniCPMOSpecialTokenIds:
     chunk_terminators: frozenset[int]
     turn_terminators: frozenset[int]
     forbidden: frozenset[int]
+    # None when the tokenizer has no slot tokens; otherwise the omni-agent slot
+    # protocol wraps each modality and moves the listen/speak decision to
+    # <ai_spoken_slot>.
+    user_video_slot_start: int | None
+    user_video_slot_end: int | None
+    user_audio_slot_start: int | None
+    user_audio_slot_end: int | None
+    ai_spoken_slot_start: int | None
+    ai_spoken_slot_end: int | None
+    slot_boundary_tokens: frozenset[int]
     # None for a tokenizer without the delegate tokens.
     delegate_tokens: DelegateTokenIds | None
 
@@ -84,6 +102,7 @@ def resolve_special_token_ids(
             raise ValueError(f"MiniCPM-o tokenizer is missing required token {token!r}")
         else:
             resolved.append(token_id)
+    slot_token_ids = [token_id_of(tokenizer, token) for token in SLOT_SPECIAL_TOKENS]
     delegate_token_ids = [
         token_id_of(tokenizer, token) for token in DELEGATE_SPECIAL_TOKENS
     ]
@@ -132,8 +151,18 @@ def resolve_special_token_ids(
         forbidden=frozenset(
             {
                 tts_pad,
-                *(int(token_id) for token_id in bad_token_ids),
+                *(int(token_id) for token_id in bad_token_ids if token_id is not None),
+                *(int(token_id) for token_id in slot_token_ids if token_id is not None),
             }
+        ),
+        user_video_slot_start=slot_token_ids[0],
+        user_video_slot_end=slot_token_ids[1],
+        user_audio_slot_start=slot_token_ids[2],
+        user_audio_slot_end=slot_token_ids[3],
+        ai_spoken_slot_start=slot_token_ids[4],
+        ai_spoken_slot_end=slot_token_ids[5],
+        slot_boundary_tokens=frozenset(
+            int(token_id) for token_id in slot_token_ids if token_id is not None
         ),
         delegate_tokens=delegate_tokens,
     )

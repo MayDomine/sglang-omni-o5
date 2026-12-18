@@ -86,6 +86,29 @@ def sample_rows(
         return token_ids
 
 
+def apply_turn_eos_length_penalty(
+    logits: torch.Tensor,
+    thinker_states: list[MiniCPMOThinkerSessionState],
+    special_tokens: MiniCPMOSpecialTokenIds,
+) -> None:
+    """Scale each row's turn_eos logit by its length_penalty, in place.
+
+    Matches the reference MiniCPM-o decoder: a positive turn_eos logit is divided
+    and a non-positive one multiplied by the penalty, so values above 1 suppress
+    turn_eos and let a reply run longer.
+    """
+    penalties = [state.sampling.length_penalty for state in thinker_states]
+    if all(penalty == 1.0 for penalty in penalties):
+        return
+    else:
+        pass
+    values = logits[:, special_tokens.turn_eos]
+    scales = torch.tensor(penalties, dtype=logits.dtype, device=logits.device)
+    logits[:, special_tokens.turn_eos] = torch.where(
+        values > 0, values / scales, values * scales
+    )
+
+
 def listen_speak_probability(
     logits: torch.Tensor, special_tokens: MiniCPMOSpecialTokenIds
 ) -> torch.Tensor:
@@ -133,6 +156,7 @@ def duplex_sample_batch(
     generation_steps: list[int],
     listen_forced_flags: list[bool],
     unit_indices: list[int],
+    slot_forbidden_index: torch.Tensor | None = None,
 ) -> list[int]:
     """Apply the two-stage unit sampler to every row with two token-id transfers per step.
 
@@ -208,9 +232,15 @@ def duplex_sample_batch(
     else:
         pass
 
+    undecided_states = [thinker_states[row] for row in undecided_rows]
     undecided_logits = logits[
         torch.tensor(undecided_rows, dtype=torch.long, device=device)
     ].float()
+    if slot_forbidden_index is not None and slot_forbidden_index.numel():
+        # Force-fed slot boundaries must never be sampled at any position.
+        undecided_logits[:, slot_forbidden_index] = -torch.inf
+    else:
+        pass
     # note (MayDomine): strict_unit removes the chunk_eos pre-sample at the decision
     # position, which training never labels with <|chunk_eos|>.
     disable_presample_rows = [
@@ -251,6 +281,8 @@ def duplex_sample_batch(
         first_stage_noise = None
     else:
         first_stage_noise = stage_noise(undecided_rows, 0)
+    apply_turn_eos_length_penalty(undecided_logits, undecided_states, special_tokens)
+
     # note (Junnan Li): The first sample must use the unscaled model distribution.
     first_token_ids = sample_rows(
         undecided_logits, greedy_flags, first_stage_noise

@@ -52,6 +52,7 @@ class MiniCPMOThinkerModelRunner(OfflineThinkerModelRunner):
         super().__init__(tp_worker, output_processor, eos_token_ids=[])
         self.special_tokens: MiniCPMOSpecialTokenIds | None = None
         self.forbidden_token_index: torch.Tensor | None = None
+        self.slot_forbidden_index: torch.Tensor | None = None
 
     def custom_prefill_forward(
         self,
@@ -127,6 +128,11 @@ class MiniCPMOThinkerModelRunner(OfflineThinkerModelRunner):
             self.forbidden_token_index = build_forbidden_token_index(
                 special_tokens, logits.shape[-1], logits.device
             )
+            self.slot_forbidden_index = torch.tensor(
+                sorted(special_tokens.slot_boundary_tokens),
+                dtype=torch.long,
+                device=logits.device,
+            )
         else:
             pass
         sampled_rows = [
@@ -151,6 +157,7 @@ class MiniCPMOThinkerModelRunner(OfflineThinkerModelRunner):
                     unit_indices=[
                         requests[row].data.noise_unit_index for row in sampled_rows
                     ],
+                    slot_forbidden_index=self.slot_forbidden_index,
                 ),
                 strict=True,
             )

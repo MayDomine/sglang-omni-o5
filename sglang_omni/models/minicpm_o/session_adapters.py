@@ -340,10 +340,15 @@ class ThinkerAdapter(ARSessionAdapter):
             hears_user = False
         state.is_listen_held = state.is_listen_held and not hears_user
         state.drain_units_left = 0 if hears_user else max(state.drain_units_left - 1, 0)
+        closing_token_ids = [
+            token_id
+            for token_id in (self.special.ai_spoken_slot_end, self.special.unit_end)
+            if token_id is not None
+        ]
         prefix = (
             []
             if state.is_prefix_pending
-            else [*state.refill_token_ids, self.special.unit_end]
+            else [*state.refill_token_ids, *closing_token_ids]
         )
         refill_embedding_spans = state.refill_embedding_spans
         state.refill_token_ids = []

@@ -2394,6 +2394,21 @@ def test_listen_prob_scale_rescales_the_listen_logit(
     assert sample(runner, logits, [unit_request(state)]) == [expected_token_id]
 
 
+@pytest.mark.parametrize(
+    ("length_penalty", "expected_token_id"),
+    [(1.0, SPECIAL_TOKENS.turn_eos), (1.2, PLAIN_TOKEN_ID)],
+)
+def test_turn_eos_length_penalty_scales_the_turn_eos_logit(
+    length_penalty: float, expected_token_id: int
+) -> None:
+    runner = duplex_runner(SPECIAL_TOKENS)
+    state = session_state(length_penalty=length_penalty)
+    state.is_turn_ended = False
+    logits = unit_logits({SPECIAL_TOKENS.turn_eos: 2.0, PLAIN_TOKEN_ID: 1.8})
+
+    assert sample(runner, logits, [unit_request(state)]) == [expected_token_id]
+
+
 def binary_state(**overrides: float | int | bool | str) -> MiniCPMOThinkerSessionState:
     return session_state(listen_speak_decision_mode="binary", **overrides)
 

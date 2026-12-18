@@ -135,6 +135,32 @@ class LogMelFilterBank:
         return torch.clamp(self.mel_filters.T @ magnitudes, min=1e-10).log10()
 
 
+SLOT_TOKEN_NAMES = (
+    "user_video_slot_start",
+    "user_video_slot_end",
+    "user_audio_slot_start",
+    "user_audio_slot_end",
+    "ai_spoken_slot_start",
+    "ai_spoken_slot_end",
+)
+
+
+def optional_slot_token_id(
+    tokenizer: PreTrainedTokenizerBase, token: str
+) -> int | None:
+    try:
+        token_id = tokenizer.convert_tokens_to_ids(token)
+    except (KeyError, TypeError, ValueError):
+        return None
+    if not isinstance(token_id, int) or token_id == getattr(
+        tokenizer, "unk_token_id", None
+    ):
+        return None
+    else:
+        pass
+    return token_id
+
+
 @dataclass(kw_only=True)
 class PreparedImageFeatures:
     pixel_values: list[torch.Tensor]
@@ -185,6 +211,7 @@ class MiniCPMOPerceptionState:
     window_start_frame: int = 0
     unit_token_id: int = field(init=False)
     image_marker_ids: dict[str, int] = field(init=False)
+    slot_token_ids: dict[str, int] | None = field(init=False)
     is_open: bool = True
 
     def __post_init__(self) -> None:
@@ -193,6 +220,29 @@ class MiniCPMOPerceptionState:
             marker: self.tokenizer.convert_tokens_to_ids(marker)
             for marker in ("<image>", "</image>", "<slice>", "</slice>")
         }
+        slot_tokens = {
+            name: optional_slot_token_id(
+                self.tokenizer,
+                {
+                    "user_video_slot_start": "<user_video_slot>",
+                    "user_video_slot_end": "</user_video_slot>",
+                    "user_audio_slot_start": "<user_audio_slot>",
+                    "user_audio_slot_end": "</user_audio_slot>",
+                    "ai_spoken_slot_start": "<ai_spoken_slot>",
+                    "ai_spoken_slot_end": "</ai_spoken_slot>",
+                }[name],
+            )
+            for name in SLOT_TOKEN_NAMES
+        }
+        self.slot_token_ids = (
+            {
+                name: int(value)
+                for name, value in slot_tokens.items()
+                if value is not None
+            }
+            if all(value is not None for value in slot_tokens.values())
+            else None
+        )
 
     @classmethod
     def open(
@@ -474,7 +524,12 @@ class MiniCPMOPerceptionState:
             pass
 
         token_ids.append(self.unit_token_id)
+        slot_ids = self.slot_token_ids
         assert len(image_embeds) == len(image_slice_tokens)
+        if slot_ids is not None and image_embeds:
+            token_ids.append(slot_ids["user_video_slot_start"])
+        else:
+            pass
         for frame_embeds, slice_tokens in zip(
             image_embeds, image_slice_tokens, strict=True
         ):
@@ -491,7 +546,20 @@ class MiniCPMOPerceptionState:
                 token_ids.append(self.image_marker_ids[f"<{marker}>"])
                 add_embeds(slice_embeds, "image")
                 token_ids.append(self.image_marker_ids[f"</{marker}>"])
+        if slot_ids is not None and image_embeds:
+            token_ids.append(slot_ids["user_video_slot_end"])
+        else:
+            pass
+        if slot_ids is not None:
+            token_ids.append(slot_ids["user_audio_slot_start"])
+        else:
+            pass
         add_embeds(audio_embeds)
+        if slot_ids is not None:
+            token_ids.append(slot_ids["user_audio_slot_end"])
+            token_ids.append(slot_ids["ai_spoken_slot_start"])
+        else:
+            pass
         return PerceptionStepPlan(
             token_ids=token_ids,
             input_embeds=torch.cat(embedding_blocks, dim=0),

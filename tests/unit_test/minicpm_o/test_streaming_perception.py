@@ -239,6 +239,48 @@ def test_prepare_image_uses_processor_visual_token_counts(
     ]
 
 
+def test_slot_protocol_wraps_image_audio_and_decision() -> None:
+    tokenizer = Mock(unk_token_id=0)
+    ids = {
+        "<unit>": 1,
+        "<image>": 2,
+        "</image>": 3,
+        "<slice>": 4,
+        "</slice>": 5,
+        "<user_video_slot>": 6,
+        "</user_video_slot>": 7,
+        "<user_audio_slot>": 8,
+        "</user_audio_slot>": 9,
+        "<ai_spoken_slot>": 10,
+        "</ai_spoken_slot>": 11,
+    }
+    tokenizer.convert_tokens_to_ids.side_effect = lambda token: ids.get(token, 0)
+    state = MiniCPMOPerceptionState(
+        tokenizer=tokenizer,
+        processor=Mock(),
+        audio_encoder=Mock(),
+        image_encoder=Mock(),
+        max_slice_nums=1,
+        mel_filter_bank=Mock(),
+    )
+    state.audio_chunk_index = 2
+    audio = torch.zeros((10, 4))
+    frame = torch.zeros((48, 4))
+    plan = state.build_step_plan(audio, (frame,), ((48,),))
+    assert plan["token_ids"] == [
+        1,
+        6,
+        2,
+        *[0] * 48,
+        3,
+        7,
+        8,
+        *[0] * 10,
+        9,
+        10,
+    ]
+
+
 def test_encode_images_empty_skips_image_encoder(
     state: MiniCPMOPerceptionState,
 ) -> None:
