@@ -277,11 +277,9 @@ class MiniCPMOPerceptionState:
             )
             im_end_ids = list(tokenizer.encode("<|im_end|>", add_special_tokens=False))
         else:
-            # FC system layering: prefix text, reference audio, then task prompt/tools.
+            # FC system layering: optional prefix text, reference audio, then task prompt/tools.
             prompt_ids = list(
-                tokenizer.encode(
-                    f"<|im_start|>system\n{prompt}", add_special_tokens=False
-                )
+                tokenizer.encode(f"<|im_start|>{prompt}", add_special_tokens=False)
             )
             im_end_ids = list(
                 tokenizer.encode(

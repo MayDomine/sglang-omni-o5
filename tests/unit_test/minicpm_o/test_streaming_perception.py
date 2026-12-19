@@ -651,3 +651,35 @@ def test_warm_up_keeps_no_session_state() -> None:
     hooks.warm_up(2)
     assert hooks.states == {}
     assert list(hooks.reference_embeds_cache) == [hash_bytes(hooks.reference_audio)]
+
+
+def test_fc_open_keeps_the_bare_im_start_prefix() -> None:
+    encoded: list[str] = []
+
+    class Tokenizer:
+        unk_token_id = 0
+
+        def encode(self, text: str, add_special_tokens: bool = False) -> list[int]:
+            encoded.append(text)
+            return [100 + len(encoded)]
+
+        def convert_tokens_to_ids(self, token: str) -> int:
+            return {"<|audio_start|>": 7, "<|audio_end|>": 8}.get(token, 0)
+
+    state = MiniCPMOPerceptionState.open(
+        tokenizer=Tokenizer(),
+        processor=Mock(),
+        audio_encoder=Mock(),
+        prompt="",
+        reference_embeds=torch.zeros(2, 4),
+        image_encoder=Mock(),
+        max_slice_nums=1,
+        mel_filter_bank=Mock(),
+        post_audio_prompt="task",
+        fc_mode=True,
+    )
+    # note (MayDomine): The reference FC prefill puts the optional prefix text directly
+    # after <|im_start|>, with no "system" role header before the reference audio.
+    assert encoded == ["<|im_start|>", "task<|im_end|>"]
+    assert state.prefix_token_ids == [101, 7, 0, 0, 8, 102]
+    assert state.prefix_schema == [("token", 2), ("audio", 2), ("token", 2)]
