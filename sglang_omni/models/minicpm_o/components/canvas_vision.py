@@ -16,7 +16,6 @@ from sglang.srt.layers.attention.vision import (
     VisionAttention,
     prepare_vision_attention_metadata,
 )
-from sglang.srt.models.idefics2 import Idefics2VisionMLP
 
 from sglang_omni.models.minicpm_o.components.vision_insert_merger import (
     image_patch_offsets,
@@ -35,7 +34,8 @@ class WindowMergeBlock(nn.Module):
         super().__init__()
         embed_dim = config.hidden_size
         self.embed_dim = embed_dim
-        self.merge_kernel = (2, 2)
+        window_kernel = getattr(config, "window_kernel_size", None) or (2, 2)
+        self.merge_kernel = (int(window_kernel[0]), int(window_kernel[1]))
         self.self_attn = VisionAttention(
             embed_dim=embed_dim,
             num_heads=config.num_attention_heads,
@@ -46,11 +46,6 @@ class WindowMergeBlock(nn.Module):
             flatten_batch=False,
         )
         self.layer_norm1 = nn.LayerNorm(embed_dim, eps=config.layer_norm_eps)
-        # note (MayDomine): The reference merger loads both modules from the inserted
-        # tower layer but never runs them in forward; they stay so checkpoint loading
-        # matches the module tree.
-        self.mlp = Idefics2VisionMLP(config)
-        self.layer_norm2 = nn.LayerNorm(embed_dim, eps=config.layer_norm_eps)
         merged_dim = embed_dim * self.merge_kernel[0] * self.merge_kernel[1]
         merged_intermediate = (
             config.intermediate_size * self.merge_kernel[0] * self.merge_kernel[1]
@@ -147,18 +142,19 @@ class DownsampleMLP(nn.Module):
         super().__init__()
         merged_dim = hidden_size * 4
         self.pre_norm = nn.LayerNorm(merged_dim, eps=1e-6)
-        self.mlp = nn.Sequential(
-            nn.Linear(merged_dim, merged_dim),
-            nn.GELU(),
-            nn.Linear(merged_dim, output_size),
-        )
+        self.linear_1 = nn.Linear(merged_dim, merged_dim)
+        self.linear_2 = nn.Linear(merged_dim, output_size)
+
+    def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
+        normalized = self.pre_norm(hidden_states)
+        return self.linear_2(torch.nn.functional.gelu(self.linear_1(normalized)))
 
 
 class CanvasPatchMerger(nn.Module):
     """Final downsample from the vision width to the language width.
 
-    The checkpoint keeps it as a single-entry module list, so the names line up
-    with resampler.mlp.0.* without a translation table.
+    The final checkpoint names the projections linear_1 and linear_2; the
+    loader maps the old mlp.0/mlp.2 names onto them.
     """
 
     def __init__(self, hidden_size: int, llm_embed_dim: int) -> None:
@@ -167,5 +163,5 @@ class CanvasPatchMerger(nn.Module):
 
     def forward(self, rows: list[tuple[torch.Tensor, torch.Tensor]]) -> torch.Tensor:
         step = self.mlp[0]
-        outputs = [step.mlp(step.pre_norm(flat)) for flat, _ in rows]
+        outputs = [step(flat) for flat, _ in rows]
         return torch.cat(outputs, dim=0)

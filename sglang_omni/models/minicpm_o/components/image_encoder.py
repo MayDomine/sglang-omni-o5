@@ -3,12 +3,15 @@
 
 from __future__ import annotations
 
+import re
+
 import torch
 import torch.nn as nn
 from torch.nn.utils.rnn import pad_sequence
 from transformers import PretrainedConfig
 
 from sglang_omni.models.minicpm_o.components.canvas_vision import (
+    INSERT_LAYER_ID,
     CanvasPatchMerger,
     WindowMergeBlock,
     run_tower_with_insert,
@@ -34,6 +37,13 @@ STACKED_QKV = [
     ("self_attn.qkv_proj", "self_attn.v_proj", "v"),
 ]
 
+VIT_MERGER_PREFIX = "vit_merger."
+DEAD_VIT_MERGER_PREFIXES = ("mlp.", "layer_norm2.")
+RESAMPLER_MLP_RENAMES = (
+    (re.compile(r"^(mlp\.\d+)\.mlp\.0\."), r"\1.linear_1."),
+    (re.compile(r"^(mlp\.\d+)\.mlp\.2\."), r"\1.linear_2."),
+)
+
 
 def vision_config_object(config: PretrainedConfig) -> PretrainedConfig:
     vision_config = config.vision_config
@@ -42,6 +52,69 @@ def vision_config_object(config: PretrainedConfig) -> PretrainedConfig:
     else:
         pass
     return vision_config
+
+
+def vision_insert_layer_id(config: PretrainedConfig) -> int:
+    """Return the tower layer after which the inserted window merge runs."""
+    layer_id = getattr(config, "insert_layer_id", None)
+    if layer_id is None:
+        vision_config = config.vision_config
+        if isinstance(vision_config, dict):
+            layer_id = vision_config.get("insert_layer_id")
+        else:
+            layer_id = getattr(vision_config, "insert_layer_id", None)
+    else:
+        pass
+    return int(layer_id if layer_id is not None else INSERT_LAYER_ID)
+
+
+def split_vit_merger_weights(
+    weights: dict[str, torch.Tensor],
+) -> tuple[dict[str, torch.Tensor], dict[str, torch.Tensor]]:
+    """Split vpm weights into tower weights and the inline window merger weights."""
+    tower_weights: dict[str, torch.Tensor] = {}
+    merger_weights: dict[str, torch.Tensor] = {}
+    for name, tensor in weights.items():
+        if name.startswith(VIT_MERGER_PREFIX):
+            merger_weights[name[len(VIT_MERGER_PREFIX) :]] = tensor
+        else:
+            tower_weights[name] = tensor
+    return tower_weights, merger_weights
+
+
+def drop_dead_vit_merger_weights(
+    weights: dict[str, torch.Tensor],
+) -> dict[str, torch.Tensor]:
+    """Drop the old checkpoint's unused second norm and MLP from the merger weights."""
+    return {
+        name: tensor
+        for name, tensor in weights.items()
+        if not name.startswith(DEAD_VIT_MERGER_PREFIXES)
+    }
+
+
+def remap_resampler_weights(
+    weights: dict[str, torch.Tensor],
+) -> dict[str, torch.Tensor]:
+    """Map the old resampler mlp.0/mlp.2 keys onto the final linear_1/linear_2 names."""
+    remapped: dict[str, torch.Tensor] = {}
+    for name, tensor in weights.items():
+        for pattern, replacement in RESAMPLER_MLP_RENAMES:
+            name = pattern.sub(replacement, name)
+        remapped[name] = tensor
+    return remapped
+
+
+def load_window_merger_weights(
+    model_dir: str, inline_merger_weights: dict[str, torch.Tensor]
+) -> dict[str, torch.Tensor]:
+    """Return the window merger weights from the vpm group or the old top-level keys."""
+    weights = inline_merger_weights
+    if not weights:
+        weights = load_weights_by_prefix(model_dir, prefix=(VIT_MERGER_PREFIX,))
+    else:
+        pass
+    return drop_dead_vit_merger_weights(weights)
 
 
 def canvas_merge_grid(downsample_mode: str, tgt_sizes: torch.Tensor) -> torch.Tensor:
@@ -194,7 +267,9 @@ class MiniCPMOImageEncoder(nn.Module):
             vpm.encoder.layers = vpm.encoder.layers[:-1]
         else:
             pass
-        load_srt_weights(vpm, load_weights_by_prefix(model_dir, prefix=("vpm.",)))
+        vpm_weights = load_weights_by_prefix(model_dir, prefix=("vpm.",))
+        tower_weights, inline_merger_weights = split_vit_merger_weights(vpm_weights)
+        load_srt_weights(vpm, tower_weights)
         self.vpm = vpm
 
         embed_dim = config.hidden_size
@@ -207,16 +282,18 @@ class MiniCPMOImageEncoder(nn.Module):
                 self.canvas_block = WindowMergeBlock(vision_config)
                 load_srt_weights(
                     self.canvas_block,
-                    load_weights_by_prefix(model_dir, prefix=("vit_merger.",)),
+                    load_window_merger_weights(model_dir, inline_merger_weights),
                 )
-                self.insert_layer_id = int(getattr(config, "insert_layer_id", 6))
+                self.insert_layer_id = vision_insert_layer_id(config)
             else:
                 self.canvas_block = None
                 self.insert_layer_id = 0
             self.canvas_merger = CanvasPatchMerger(vision_config.hidden_size, embed_dim)
             load_srt_weights(
                 self.canvas_merger,
-                load_weights_by_prefix(model_dir, prefix=("resampler.",)),
+                remap_resampler_weights(
+                    load_weights_by_prefix(model_dir, prefix=("resampler.",))
+                ),
             )
             self.resampler = None
         else:

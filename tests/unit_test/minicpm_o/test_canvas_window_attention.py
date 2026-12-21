@@ -17,16 +17,6 @@ from sglang_omni.models.minicpm_o.components.vision_insert_merger import (
 )
 
 
-class FakeMLP(nn.Module):
-    def __init__(self, config: SimpleNamespace) -> None:
-        super().__init__()
-        self.fc1 = nn.Linear(config.hidden_size, config.intermediate_size)
-        self.fc2 = nn.Linear(config.intermediate_size, config.hidden_size)
-
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
-        return self.fc2(torch.nn.functional.gelu(self.fc1(x)))
-
-
 class FakeAttention(nn.Module):
     """Scaled-dot-product attention over packed sequences, recording each call."""
 
@@ -121,16 +111,19 @@ def test_window_merge_block_batches_multi_image_windows_like_the_loop(
     import sglang_omni.models.minicpm_o.components.canvas_vision as canvas_vision
 
     monkeypatch.setattr(canvas_vision, "VisionAttention", FakeAttention)
-    monkeypatch.setattr(canvas_vision, "Idefics2VisionMLP", FakeMLP)
     config = SimpleNamespace(
         hidden_size=8,
         intermediate_size=16,
         num_attention_heads=2,
         attention_dropout=0.0,
         layer_norm_eps=1e-6,
+        window_kernel_size=[2, 2],
     )
     torch.manual_seed(0)
     block = canvas_vision.WindowMergeBlock(config)
+    assert not hasattr(block, "mlp")
+    assert not hasattr(block, "layer_norm2")
+    assert block.merge_kernel == (2, 2)
     with torch.no_grad():
         for parameter in block.parameters():
             parameter.normal_(0, 0.05)
