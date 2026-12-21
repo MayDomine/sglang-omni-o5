@@ -375,6 +375,8 @@ class MiniCPMOImageEncoder(nn.Module):
                 encoded["tgt_sizes"] = canvas_merge_grid(
                     self.downsample_mode, tgt_sizes_cpu
                 ).to(torch.int32)
+            else:
+                pass
             return encoded
         else:
             pass
@@ -415,9 +417,4 @@ class MiniCPMOImageEncoder(nn.Module):
         else:
             vision_embedding = self.resampler(vision_embedding, tgt_sizes_cpu)
 
-        encoded: dict[str, object] = {"image_embeds": vision_embedding.flatten(0, 1)}
-        if self.emits_canvas_grid:
-            encoded["tgt_sizes"] = tgt_sizes_cpu
-        else:
-            pass
-        return encoded
+        return {"image_embeds": vision_embedding.flatten(0, 1)}

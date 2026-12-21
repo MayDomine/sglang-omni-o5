@@ -24,6 +24,25 @@ def build_forbidden_token_index(
     return torch.tensor(forbidden_token_ids, dtype=torch.long, device=device)
 
 
+def build_fc_forbidden_token_index(
+    special_tokens: MiniCPMOSpecialTokenIds, vocab_size: int, device: torch.device
+) -> torch.Tensor:
+    """Rows FC sampling never picks: bad tokens and slot boundaries.
+
+    Unlike the chat sampler's second stage, FC keeps <tts_pad> and <chunk_eos>
+    reachable because the protocol decides them itself.
+    """
+    forbidden_token_ids = sorted(
+        token_id
+        for token_id in {
+            *special_tokens.forbidden,
+            *special_tokens.slot_boundary_tokens,
+        }
+        if token_id != special_tokens.tts_pad and token_id < vocab_size
+    )
+    return torch.tensor(forbidden_token_ids, dtype=torch.long, device=device)
+
+
 def filter_top_k_top_p(
     logits: torch.Tensor, *, top_k: int, top_p: float
 ) -> torch.Tensor:
@@ -147,26 +166,58 @@ def commit_candidate_token(
     return candidate_token_id
 
 
-def fc_draw_token(logits: torch.Tensor, greedy: bool, temperature: float) -> int:
-    if greedy or temperature <= 0:
-        return int(torch.argmax(logits).item())
+def fc_draw_token(
+    logits: torch.Tensor,
+    thinker_state: MiniCPMOThinkerSessionState,
+    *,
+    forbidden_index: torch.Tensor | None = None,
+    turn_eos: int | None = None,
+) -> int:
+    """Draw one FC token with the session's sampling filters and turn_eos length penalty."""
+    sampling = thinker_state.sampling
+    scores = logits.to(torch.float32).clone()
+    if forbidden_index is not None and forbidden_index.numel():
+        scores[forbidden_index] = -torch.inf
     else:
         pass
-    probabilities = torch.softmax(logits.float() / max(temperature, 1e-5), dim=-1)
-    return int(torch.multinomial(probabilities, 1).item())
+    if turn_eos is not None and sampling.length_penalty != 1.0:
+        value = scores[turn_eos]
+        scores[turn_eos] = torch.where(
+            value > 0, value / sampling.length_penalty, value * sampling.length_penalty
+        )
+    else:
+        pass
+    if sampling.greedy or sampling.temperature <= 0:
+        token_id = int(torch.argmax(scores).item())
+    else:
+        # The reference FC sampler applies repetition, top-k/top-p and temperature
+        # only on the sampling path; greedy/argmax returns the raw argmax.
+        penalized = scores.unsqueeze(0)
+        apply_repetition_penalty(penalized, [thinker_state])
+        filtered = filter_top_k_top_p(
+            penalized / max(sampling.temperature, 1e-5),
+            top_k=sampling.top_k,
+            top_p=sampling.top_p,
+        )
+        probabilities = torch.softmax(filtered[0], dim=-1)
+        token_id = int(torch.multinomial(probabilities, 1).item())
+    history = thinker_state.generated_history
+    history.append(token_id)
+    del history[: -sampling.repetition_window_size]
+    return token_id
 
 
 def fc_sample_step(
     logits: torch.Tensor,
     thinker_state: MiniCPMOThinkerSessionState,
     special_tokens: MiniCPMOSpecialTokenIds,
+    *,
+    forbidden_index: torch.Tensor | None = None,
 ) -> int:
     """One FC protocol token: spoken slot, then the non-spoken slot inside the same unit."""
     fc = special_tokens.fc
     assert fc is not None, "the FC protocol needs the FC special tokens"
     sampling = thinker_state.sampling
-    greedy = sampling.greedy or sampling.temperature <= 0
-    temperature = sampling.temperature
 
     def emit(token_id: int, kind: str) -> int:
         thinker_state.fc_step_kind = kind
@@ -207,7 +258,12 @@ def fc_sample_step(
             thinker_state.speak_probability = float(pair[1])
         else:
             pass
-        token_id = fc_draw_token(logits, greedy, temperature)
+        token_id = fc_draw_token(
+            logits,
+            thinker_state,
+            forbidden_index=forbidden_index,
+            turn_eos=special_tokens.turn_eos,
+        )
         thinker_state.fc_spoken_ids.append(token_id)
         thinker_state.fc_spoken_count += 1
         if token_id == special_tokens.listen:
@@ -260,7 +316,22 @@ def fc_sample_step(
         pass
 
     if thinker_state.fc_phase == "non_spoken":
-        token_id = fc_draw_token(logits, greedy, temperature)
+        budget = (
+            sampling.non_spoken_budget_while_speaking
+            if thinker_state.fc_is_speaking
+            else sampling.non_spoken_budget_while_listening
+        )
+        if budget is not None and thinker_state.fc_non_spoken_count >= budget:
+            thinker_state.fc_close_queue = [
+                fc.non_spoken_budget_reached,
+                fc.ai_non_spoken_slot_end,
+            ]
+            token_id = thinker_state.fc_close_queue.pop(0)
+            thinker_state.fc_non_spoken_ids.append(token_id)
+            return emit(token_id, "fc_non_spoken_term")
+        else:
+            pass
+        token_id = fc_draw_token(logits, thinker_state, forbidden_index=forbidden_index)
         thinker_state.fc_non_spoken_ids.append(token_id)
         if token_id == fc.ai_non_spoken_slot_end:
             thinker_state.fc_phase = "done"
@@ -270,11 +341,6 @@ def fc_sample_step(
             return emit(token_id, "fc_non_spoken_term")
         else:
             thinker_state.fc_non_spoken_count += 1
-            budget = (
-                sampling.non_spoken_budget_while_speaking
-                if thinker_state.fc_is_speaking
-                else sampling.non_spoken_budget_while_listening
-            )
             if budget is not None and thinker_state.fc_non_spoken_count >= budget:
                 thinker_state.fc_close_queue = [
                     fc.non_spoken_budget_reached,
@@ -299,6 +365,7 @@ def duplex_sample_batch(
     listen_forced_flags: list[bool],
     unit_indices: list[int],
     slot_forbidden_index: torch.Tensor | None = None,
+    fc_forbidden_index: torch.Tensor | None = None,
 ) -> list[int]:
     """Apply the two-stage unit sampler to every row with two token-id transfers per step.
 
@@ -311,7 +378,10 @@ def duplex_sample_batch(
         sampling = thinker_state.sampling
         if sampling.duplex_protocol == "fc":
             decided_token_ids[row] = fc_sample_step(
-                logits[row], thinker_state, special_tokens
+                logits[row],
+                thinker_state,
+                special_tokens,
+                forbidden_index=fc_forbidden_index,
             )
         elif generation_steps[row] >= sampling.max_new_tokens_per_unit - 1:
             decided_token_ids[row] = special_tokens.chunk_eos

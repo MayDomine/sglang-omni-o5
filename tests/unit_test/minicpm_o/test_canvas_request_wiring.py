@@ -101,7 +101,7 @@ def test_request_carries_canvas_positions_when_the_grid_is_present() -> None:
     assert tuple(positions.shape) == (3, 8)
     assert torch.equal(positions, expected)
     assert int(data.req.multimodal_inputs.mrope_position_delta) == int(
-        expected.amax() - 8
+        expected.amax() + 1 - 8
     )
 
 

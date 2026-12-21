@@ -749,6 +749,7 @@ class ThinkerAdapter(ARSessionAdapter):
         fc = self.special.fc
         assert fc is not None, "the FC protocol needs the FC special tokens"
         assert self.special.ai_spoken_slot_start is not None
+        assert self.special.ai_spoken_slot_end is not None
         plan: PerceptionStepPlan = payload.data
         state.fc_phase = "spoken"
         state.fc_close_queue = []
@@ -784,6 +785,8 @@ class ThinkerAdapter(ARSessionAdapter):
             for index, token_id in enumerate(plan_token_ids)
             if token_id == self.special.unit
         )
+        noise_unit_index = state.built_unit_count
+        state.built_unit_count += 1
         return DuplexUnitRequestData(
             req=self.unit_request(
                 payload.request_id,
@@ -802,7 +805,7 @@ class ThinkerAdapter(ARSessionAdapter):
             is_interrupted=False,
             hears_user=False,
             unit_index=chunk.seq,
-            noise_unit_index=state.built_unit_count,
+            noise_unit_index=noise_unit_index,
             perception_token_ids=own_token_ids,
             perception_embedding_spans=plan_embedding_spans(plan, 0),
             is_turn_ended_at_start=state.is_turn_ended,
@@ -919,9 +922,7 @@ class ThinkerAdapter(ARSessionAdapter):
                     )
                 call_id = f"{session_identity.id}-fc-call-{state.fc_call_serial}"
                 state.fc_call_serial += 1
-                calls.append(
-                    {"call_id": call_id, "name": name, "arguments": arguments}
-                )
+                calls.append({"call_id": call_id, "name": name, "arguments": arguments})
         return calls
 
     def fc_result(
@@ -931,10 +932,18 @@ class ThinkerAdapter(ARSessionAdapter):
         state.is_prefix_pending = False
         state.unit_starts.append(data.session_history_length + data.unit_token_index)
         tool_calls = self.parse_fc_tool_calls(session_identity, state)
-        text = self.tokenizer.decode(
-            data.generated_unit_ids, skip_special_tokens=True
-        )
-        state.is_turn_ended = state.fc_turn_eos
+        text = self.tokenizer.decode(data.generated_unit_ids, skip_special_tokens=True)
+        # note (MayDomine): Match commit_candidate_token: turn_eos ends the turn,
+        # ordinary spoken tokens reopen it, and a listen-only unit leaves it as it was.
+        if state.fc_turn_eos:
+            state.is_turn_ended = True
+        elif any(
+            token_id not in self.special.chunk_terminators
+            for token_id in state.fc_spoken_ids
+        ):
+            state.is_turn_ended = False
+        else:
+            pass
         data.stage_payload.data = dict(
             talker_conditions=list(data.talker_conditions),
             text=text,
@@ -1143,7 +1152,12 @@ class OutputConverter:
         ):
             # note (ruoyu): The client stopped this reply, so what the pipeline still produces for its turn is not played.
             pass
-        elif value["text"] or value["pcm"] or value["delegates"] or value.get("tool_calls"):
+        elif (
+            value["text"]
+            or value["pcm"]
+            or value["delegates"]
+            or value.get("tool_calls")
+        ):
             # note (cuzmi): A unit that only hands off a task still reached the client, so a stop keeps it in the history the task's result answers.
             if reply is None or not reply.is_open:
                 response_id = f"{output.session_identity.id}-response-{self.serial}"
@@ -1212,9 +1226,7 @@ class OutputConverter:
                         output_index=reply.call_count,
                         call_id=call_id,
                         name=call["name"],
-                        arguments=json.dumps(
-                            call["arguments"], ensure_ascii=False
-                        ),
+                        arguments=json.dumps(call["arguments"], ensure_ascii=False),
                     )
                 )
         elif (

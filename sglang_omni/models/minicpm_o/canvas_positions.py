@@ -46,6 +46,8 @@ def compute_llm_grid(
     """Return the connector's token grid for one image, or (0, 0) when it does not divide."""
     if token_count <= 0 or vision_grid_height <= 0 or vision_grid_width <= 0:
         return 0, 0
+    else:
+        pass
     vision_total = vision_grid_height * vision_grid_width
     if vision_total == token_count:
         return vision_grid_height, vision_grid_width
@@ -69,17 +71,19 @@ def compute_llm_grid(
     height = token_count // width
     if height * width == token_count and height > 0:
         return height, width
+    else:
+        pass
     return 0, 0
 
 
-def _bound_span(bounds: torch.Tensor) -> list[tuple[int, int, int]]:
+def bound_span(bounds: torch.Tensor) -> list[tuple[int, int, int]]:
     return [
         (int(bounds[index, 0]), int(bounds[index, 1]), index)
         for index in range(bounds.shape[0])
     ]
 
 
-def _is_slice_group(
+def is_slice_group(
     spans: list[tuple[int, int, int]],
     input_ids: torch.Tensor,
     special: CanvasSpecialTokens,
@@ -101,7 +105,7 @@ def _is_slice_group(
     return groups
 
 
-def _group_end(
+def group_end_pos(
     group: list[tuple[int, int, int]],
     sequence_end: int,
     input_ids: torch.Tensor,
@@ -114,7 +118,7 @@ def _group_end(
     return min(end, sequence_end)
 
 
-def _is_tight_gap(
+def is_tight_gap(
     previous: list[tuple[int, int, int]],
     following: list[tuple[int, int, int]],
     sequence_end: int,
@@ -122,15 +126,17 @@ def _is_tight_gap(
     special: CanvasSpecialTokens,
 ) -> bool:
     """Whether only structural or newline tokens separate two image groups."""
-    start = _group_end(previous, sequence_end, input_ids, special)
+    start = group_end_pos(previous, sequence_end, input_ids, special)
     stop = following[0][0] - 1
     allowed = special.structural_ids()
     if special.newline is not None:
         allowed.add(special.newline)
+    else:
+        pass
     return all(int(input_ids[position]) in allowed for position in range(start, stop))
 
 
-def _merge_video_groups(
+def merge_video_groups(
     groups: list[list[tuple[int, int, int]]],
     sequence_end: int,
     input_ids: torch.Tensor,
@@ -141,7 +147,7 @@ def _merge_video_groups(
     while index < len(groups):
         frames = [groups[index]]
         following = index + 1
-        while following < len(groups) and _is_tight_gap(
+        while following < len(groups) and is_tight_gap(
             groups[following - 1], groups[following], sequence_end, input_ids, special
         ):
             frames.append(groups[following])
@@ -151,7 +157,7 @@ def _merge_video_groups(
     return merged
 
 
-def _canvas_shape(
+def canvas_shape(
     group: list[tuple[int, int, int]],
     target_sizes: torch.Tensor,
 ) -> tuple[int, int, int, int, int, int]:
@@ -172,9 +178,13 @@ def _canvas_shape(
         if gap > SLICE_GAP_BREAKS_ROW:
             columns = index + 1
             break
+        else:
+            pass
     rows = (len(group) - 1) // columns if columns > 0 else 1
     if rows * columns != len(group) - 1:
         rows, columns = 1, len(group) - 1
+    else:
+        pass
     first_slice = group[1]
     slice_height, slice_width = compute_llm_grid(
         first_slice[1] - first_slice[0],
@@ -191,7 +201,7 @@ def _canvas_shape(
     )
 
 
-def _place_grid(
+def place_grid(
     positions: torch.Tensor, start: int, end: int, height: int, width: int, base: int
 ) -> bool:
     """Write a height by width position grid, or return False when the span does not fit it."""
@@ -207,13 +217,13 @@ def _place_grid(
     return True
 
 
-def _place_fallback(positions: torch.Tensor, start: int, end: int, base: int) -> None:
+def place_fallback(positions: torch.Tensor, start: int, end: int, base: int) -> None:
     line = torch.arange(end - start, device=positions.device) + base
     for axis in range(3):
         positions[axis, start:end] = line
 
 
-def _place_slices(
+def place_slices(
     positions: torch.Tensor,
     group: list[tuple[int, int, int]],
     columns: int,
@@ -234,6 +244,8 @@ def _place_slices(
         if marker >= group[0][0]:
             positions[1, marker] = base + row_offset
             positions[2, marker] = base + column_offset
+        else:
+            pass
         if end < group_end:
             has_grid = height > 0 and width > 0
             positions[1, end] = base + (
@@ -242,14 +254,16 @@ def _place_slices(
             positions[2, end] = base + (
                 column_offset + width - 1 if has_grid else column_offset
             )
-        if _place_grid(positions, start, end, height, width, base):
+        else:
+            pass
+        if place_grid(positions, start, end, height, width, base):
             positions[1, start:end] += row_offset
             positions[2, start:end] += column_offset
         else:
-            _place_fallback(positions, start, end, base)
+            place_fallback(positions, start, end, base)
 
 
-def _place_row_breaks(
+def place_row_breaks(
     positions: torch.Tensor,
     group: list[tuple[int, int, int]],
     columns: int,
@@ -271,7 +285,7 @@ def _place_row_breaks(
             positions[2, position] = base + right_edge
 
 
-def _place_group(
+def place_group(
     positions: torch.Tensor,
     group: list[tuple[int, int, int]],
     start_position: int,
@@ -283,10 +297,10 @@ def _place_group(
     """Write one image or video group and return the next free position."""
     thumbnail = group[0]
     group_start = thumbnail[0] - 1
-    group_end = _group_end(group, sequence_end, input_ids, special)
+    group_end = group_end_pos(group, sequence_end, input_ids, special)
     base = start_position
     rows, columns, slice_height, slice_width, canvas_height, canvas_width = (
-        _canvas_shape(group, target_sizes)
+        canvas_shape(group, target_sizes)
     )
 
     for axis in range(3):
@@ -297,6 +311,8 @@ def _place_group(
     if thumbnail[1] < group_end:
         positions[1, thumbnail[1]] = base + canvas_height
         positions[2, thumbnail[1]] = base + canvas_width
+    else:
+        pass
 
     thumbnail_height, thumbnail_width = compute_llm_grid(
         thumbnail[1] - thumbnail[0],
@@ -325,13 +341,15 @@ def _place_group(
         positions[2, thumbnail[0] : thumbnail[1]] = (
             column_scale.view(1, -1).expand(thumbnail_height, -1).reshape(-1) + base
         )
-    elif not _place_grid(
+    elif not place_grid(
         positions, thumbnail[0], thumbnail[1], thumbnail_height, thumbnail_width, base
     ):
-        _place_fallback(positions, thumbnail[0], thumbnail[1], base)
+        place_fallback(positions, thumbnail[0], thumbnail[1], base)
+    else:
+        pass
 
     if len(group) > 1:
-        _place_slices(
+        place_slices(
             positions,
             group,
             columns,
@@ -341,11 +359,13 @@ def _place_group(
             group_end,
             target_sizes,
         )
-        _place_row_breaks(positions, group, columns, slice_height, slice_width, base)
+        place_row_breaks(positions, group, columns, slice_height, slice_width, base)
+    else:
+        pass
     return base + max(canvas_height, canvas_width) + 1
 
 
-def _place_video_group(
+def place_video_group(
     positions: torch.Tensor,
     frames: list[list[tuple[int, int, int]]],
     start_position: int,
@@ -353,9 +373,9 @@ def _place_video_group(
     input_ids: torch.Tensor,
     target_sizes: torch.Tensor,
     special: CanvasSpecialTokens,
-) -> int:
+) -> tuple[int, int]:
     """Write a run of merged frames and return the next free position."""
-    group_end = _group_end(frames[-1], sequence_end, input_ids, special)
+    group_end = group_end_pos(frames[-1], sequence_end, input_ids, special)
     position = start_position
     cursor = frames[0][0][0] - 1
     for frame in frames:
@@ -366,7 +386,9 @@ def _place_video_group(
             for axis in range(3):
                 positions[axis, cursor:frame_start] = line
             position += gap + 1
-        position = _place_group(
+        else:
+            pass
+        position = place_group(
             positions,
             frame,
             position,
@@ -375,12 +397,14 @@ def _place_video_group(
             target_sizes,
             special,
         )
-        cursor = _group_end(frame, group_end, input_ids, special)
+        cursor = group_end_pos(frame, group_end, input_ids, special)
     if cursor < group_end:
         line = torch.arange(group_end - cursor, device=positions.device) + position
         for axis in range(3):
             positions[axis, cursor:group_end] = line
         position += group_end - cursor
+    else:
+        pass
     return position, group_end
 
 
@@ -393,15 +417,17 @@ def canvas_position_ids(
     """Return the (3, sequence) canvas positions for one prompt."""
     sequence = input_ids.shape[0]
     positions = torch.zeros(3, sequence, dtype=torch.long, device=input_ids.device)
-    spans = _bound_span(image_bounds)
+    spans = bound_span(image_bounds)
     if not spans:
         line = torch.arange(sequence, device=input_ids.device)
         for axis in range(3):
             positions[axis] = line
         return positions
+    else:
+        pass
 
-    groups = _merge_video_groups(
-        _is_slice_group(spans, input_ids, special), sequence, input_ids, special
+    groups = merge_video_groups(
+        is_slice_group(spans, input_ids, special), sequence, input_ids, special
     )
     position = 0
     cursor = 0
@@ -414,8 +440,10 @@ def canvas_position_ids(
             for axis in range(3):
                 positions[axis, cursor:group_start] = line
             position += group_start - cursor
+        else:
+            pass
         if len(frames) == 1:
-            position = _place_group(
+            position = place_group(
                 positions,
                 frames[0],
                 position,
@@ -424,9 +452,9 @@ def canvas_position_ids(
                 target_sizes,
                 special,
             )
-            cursor = _group_end(frames[0], sequence, input_ids, special)
+            cursor = group_end_pos(frames[0], sequence, input_ids, special)
         else:
-            position, cursor = _place_video_group(
+            position, cursor = place_video_group(
                 positions,
                 frames,
                 position,
@@ -439,4 +467,6 @@ def canvas_position_ids(
         line = torch.arange(sequence - cursor, device=input_ids.device) + position
         for axis in range(3):
             positions[axis, cursor:sequence] = line
+    else:
+        pass
     return positions

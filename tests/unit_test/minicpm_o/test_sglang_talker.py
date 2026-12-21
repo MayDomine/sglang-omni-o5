@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -176,6 +177,56 @@ def test_talker_stage_defaults_breakable_prefill_graphs_on_nvidia(
     assert built["scheduler"]["enable_async_decode"] is (
         True if async_override is None else async_override
     )
+
+
+def test_talker_merges_attention_bias_into_user_model_overrides(
+    monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    model_dir = tmp_path / "model"
+    model_dir.mkdir()
+    (model_dir / "config.json").write_text(
+        json.dumps(
+            {
+                "model_type": "minicpmo",
+                "text_model_type": "qwen3_5_moe_text",
+                "attention_bias": False,
+            }
+        )
+    )
+    built: dict[str, object] = {}
+    monkeypatch.setattr(current_platform, "is_cuda", lambda: False)
+    monkeypatch.setattr(
+        stages, "resolve_concrete_device", lambda device, gpu_id: torch.device("cpu")
+    )
+    monkeypatch.setattr(
+        stages,
+        "build_sglang_server_args",
+        lambda model_path, context_length, **overrides: built.update(overrides),
+    )
+    monkeypatch.setattr(
+        stages,
+        "resolved_view",
+        lambda server_args: SimpleNamespace(
+            mem_fraction_static=0.5, max_running_requests=32, max_total_tokens=None
+        ),
+    )
+    monkeypatch.setattr(stages, "validate_generation_batch_policy", lambda **_: None)
+    monkeypatch.setattr(stages, "avail_gpu_mem", lambda gpu_id: 0)
+    monkeypatch.setattr(
+        stages,
+        "create_talker_scheduler",
+        lambda server_args, gpu_id, **kwargs: server_args,
+    )
+
+    stages.create_sglang_talker_executor_from_config(
+        str(model_dir),
+        server_args_overrides={"json_model_override_args": '{"custom": 7}'},
+    )
+
+    assert json.loads(built["json_model_override_args"]) == {
+        "custom": 7,
+        "attention_bias": True,
+    }
 
 
 @pytest.mark.parametrize("load_fails", [False, True])

@@ -46,6 +46,9 @@ class WindowMergeBlock(nn.Module):
             flatten_batch=False,
         )
         self.layer_norm1 = nn.LayerNorm(embed_dim, eps=config.layer_norm_eps)
+        # note (MayDomine): The reference merger loads both modules from the inserted
+        # tower layer but never runs them in forward; they stay so checkpoint loading
+        # matches the module tree.
         self.mlp = Idefics2VisionMLP(config)
         self.layer_norm2 = nn.LayerNorm(embed_dim, eps=config.layer_norm_eps)
         merged_dim = embed_dim * self.merge_kernel[0] * self.merge_kernel[1]
@@ -72,24 +75,21 @@ class WindowMergeBlock(nn.Module):
             tgt_sizes, self.merge_kernel
         )
         windowed = normalized[:, window_index, :]
-        # note (MayDomine): each window is its own sequence with its own length, so
-        # attention cannot mix tokens across a boundary the way one packed call would.
-        attended_windows = []
-        start = 0
-        for length in window_lengths.tolist():
-            end = start + length
-            cu_seqlens = torch.tensor([0, length], dtype=torch.int32, device=device)
-            attended_windows.append(
-                self.self_attn(
-                    windowed[:, start:end, :],
-                    cu_seqlens=cu_seqlens,
-                    forward_metadata=prepare_vision_attention_metadata(
-                        cu_seqlens, device=device, max_seqlen=length
-                    ),
-                )
-            )
-            start = end
-        attended = torch.cat(attended_windows, dim=1)
+        # note (MayDomine): Pack every window into one varlen attention call; the
+        # cu_seqlens boundaries keep windows from attending across one another.
+        cu_seqlens = torch.cat(
+            [
+                torch.zeros(1, dtype=torch.int32, device=device),
+                torch.cumsum(window_lengths, dim=0, dtype=torch.int32),
+            ]
+        )
+        attended = self.self_attn(
+            windowed,
+            cu_seqlens=cu_seqlens,
+            forward_metadata=prepare_vision_attention_metadata(
+                cu_seqlens, device=device, max_seqlen=longest_window
+            ),
+        )
         hidden_states = residual + attended[:, torch.argsort(window_index), :]
 
         merged_rows, new_tgt_sizes = merge_window_patches(

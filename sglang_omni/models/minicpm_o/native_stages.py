@@ -3,6 +3,7 @@
 
 import logging
 from collections import OrderedDict, defaultdict
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
@@ -158,9 +159,7 @@ class PerceptionHooks(BatchedSessionHooks):
             max_slice_nums=request.params["max_slice_nums"],
             mel_filter_bank=self.mel_filter_bank,
             post_audio_prompt=(
-                request.params.get("post_audio_instructions") or ""
-                if fc_mode
-                else None
+                request.params.get("post_audio_instructions") or "" if fc_mode else None
             ),
             fc_mode=fc_mode,
         )
@@ -345,7 +344,7 @@ class SpeechHooks(BatchedSessionHooks):
         is_speech_cut: bool,
         eos: bool,
         is_partial_unit: bool = False,
-        tool_calls: list[dict] = (),
+        tool_calls: Sequence[dict] = (),
     ) -> None:
         chunk, context = append.chunk, append.context
         state = self.states[context.session_identity]

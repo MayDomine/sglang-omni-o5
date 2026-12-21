@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 from collections.abc import Iterator, Mapping
@@ -406,7 +407,17 @@ def create_sglang_talker_executor_from_config(
         if is_qwen3_5_moe_backbone(
             MiniCPMOConfig.from_pretrained(str(checkpoint_dir), local_files_only=True)
         ):
-            overrides.setdefault("json_model_override_args", '{"attention_bias": true}')
+            model_overrides = json.loads(
+                overrides.get("json_model_override_args") or "{}"
+            )
+            if not isinstance(model_overrides, dict):
+                raise ValueError(
+                    "json_model_override_args must decode to a JSON object"
+                )
+            else:
+                pass
+            model_overrides["attention_bias"] = True
+            overrides["json_model_override_args"] = json.dumps(model_overrides)
         else:
             pass
     else:

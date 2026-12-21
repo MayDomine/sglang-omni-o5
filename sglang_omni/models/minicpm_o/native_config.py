@@ -108,9 +108,6 @@ class MiniCPMODuplexSampling(BaseModel):
     # note (MayDomine): log the decision probability so a threshold can be swept
     # offline; binary computes it regardless because the decision needs it.
     log_prob: bool = False
-    # TODO: DUPLEX_SLOT_PROTOCOL has no counterpart in this pipeline. The reference
-    # force-feeds slot boundary tokens and masks them from sampling; that span
-    # protocol is not carried here, so the slot variant stays unimplemented.
     talker_temperature: float = Field(default=0.8, ge=0, le=2)
     talker_repetition_penalty: float = Field(default=1.05, ge=1)
     # note: FC is the O5 agent slot protocol (ai_non_spoken_slot / input_event_slot).

@@ -594,9 +594,8 @@ def test_hybrid_builder_disables_radix_cache_automatically(caplog) -> None:
         builder.adjust_overrides(overrides)
     assert overrides["disable_radix_cache"] is True
     assert "hybrid linear-attention backbone detected" in caplog.text
-    builder.server_args_overrides = {"disable_radix_cache": False}
     with pytest.raises(ValueError, match="disable_radix_cache=True"):
-        builder.adjust_overrides({})
+        builder.adjust_overrides({"disable_radix_cache": False})
 
 
 def test_checkpoint_uses_hybrid_backbone_reads_a_local_config(tmp_path) -> None:

@@ -726,6 +726,7 @@ def test_speech_capture_copies_the_prefill_ceiling_and_text_capture_stays_empty(
         thinker_module.MiniCPMOThinkerForCausalLM
     )
     torch.nn.Module.__init__(model)
+    model.hybrid_backbone = False
     model.config = SimpleNamespace(hidden_size=2)
     model.language_model = SimpleNamespace(
         lm_head=torch.nn.Linear(2, 2, bias=False), model=torch.nn.Identity()

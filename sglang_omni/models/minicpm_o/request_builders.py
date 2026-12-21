@@ -222,7 +222,7 @@ def build_sglang_thinker_request(
                 model_inputs["tgt_sizes"].to(dtype=torch.long, device=input_ids.device),
                 special,
             )
-            canvas_mrope = (positions, positions.amax() - input_ids.shape[0])
+            canvas_mrope = (positions, positions.amax() + 1 - input_ids.shape[0])
         else:
             pass
     else:

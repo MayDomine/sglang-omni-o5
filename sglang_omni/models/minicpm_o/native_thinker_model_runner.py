@@ -18,6 +18,7 @@ from sglang_omni.model_runner.prefill_inputs import (
 )
 from sglang_omni.models.minicpm_o.duplex_sampler import (
     DraftVerification,
+    build_fc_forbidden_token_index,
     build_forbidden_token_index,
     duplex_sample_batch,
     verify_drafts,
@@ -53,6 +54,7 @@ class MiniCPMOThinkerModelRunner(OfflineThinkerModelRunner):
         self.special_tokens: MiniCPMOSpecialTokenIds | None = None
         self.forbidden_token_index: torch.Tensor | None = None
         self.slot_forbidden_index: torch.Tensor | None = None
+        self.fc_forbidden_token_index: torch.Tensor | None = None
 
     def custom_prefill_forward(
         self,
@@ -133,6 +135,9 @@ class MiniCPMOThinkerModelRunner(OfflineThinkerModelRunner):
                 dtype=torch.long,
                 device=logits.device,
             )
+            self.fc_forbidden_token_index = build_fc_forbidden_token_index(
+                special_tokens, logits.shape[-1], logits.device
+            )
         else:
             pass
         sampled_rows = [
@@ -158,6 +163,7 @@ class MiniCPMOThinkerModelRunner(OfflineThinkerModelRunner):
                         requests[row].data.noise_unit_index for row in sampled_rows
                     ],
                     slot_forbidden_index=self.slot_forbidden_index,
+                    fc_forbidden_index=self.fc_forbidden_token_index,
                 ),
                 strict=True,
             )
@@ -259,7 +265,7 @@ class MiniCPMOThinkerModelRunner(OfflineThinkerModelRunner):
                         (
                             pending_token_id,
                             hidden_state_rows[-1].detach().clone().to("cpu"),
-                            False,
+                            pending_token_id == special_tokens.turn_eos,
                         )
                     )
                 else:

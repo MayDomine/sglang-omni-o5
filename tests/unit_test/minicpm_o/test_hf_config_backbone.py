@@ -115,6 +115,15 @@ def test_get_text_config_uses_the_engine_class_for_the_hybrid_backbone() -> None
     assert config.full_attention_interval == 4
 
 
+def test_get_text_config_keeps_the_outer_config_when_attention_bias_is_not_false() -> (
+    None
+):
+    # note (MayDomine): The talker sets attention_bias=true through
+    # json_model_override_args to keep its Llama attention off the hybrid backend.
+    config = o5_config(attention_bias=True)
+    assert config.get_text_config() is config
+
+
 def test_get_text_config_builds_a_qwen3_config_for_the_dense_backbone() -> None:
     config = MiniCPMOConfig(attention_bias=False, hidden_size=4096)
     assert isinstance(config.get_text_config(), Qwen3Config)

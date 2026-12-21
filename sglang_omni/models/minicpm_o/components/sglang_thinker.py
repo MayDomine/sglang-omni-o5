@@ -10,10 +10,16 @@ import torch.nn as nn
 from sglang.srt.configs.qwen3_5 import Qwen3_5MoeTextConfig
 from sglang.srt.layers.logits_processor import LogitsProcessor, LogitsProcessorOutput
 from sglang.srt.layers.quantization.base_config import QuantizationConfig
+from sglang.srt.layers.utils.common import add_prefix
+from sglang.srt.layers.vocab_parallel_embedding import ParallelLMHead
 from sglang.srt.model_executor.forward_batch_info import ForwardBatch
 from sglang.srt.models.qwen3 import Qwen3ForCausalLM
 from sglang.srt.models.qwen3_5 import Qwen3_5MoeForCausalLM
-from sglang.srt.runtime_context import get_schedule, max_prefill_buffer_tokens
+from sglang.srt.runtime_context import (
+    get_parallel,
+    get_schedule,
+    max_prefill_buffer_tokens,
+)
 from transformers import PretrainedConfig
 
 from sglang_omni.models.minicpm_o.hf_config import (
@@ -57,11 +63,18 @@ class MiniCPMOThinkerForCausalLM(nn.Module):
             # logits processor, so the wrapper runs one to match the dense path.
             self.logits_processor = LogitsProcessor(self.config)
             if getattr(self.language_model, "lm_head", None) is None:
-                # note (MayDomine): The hybrid backbone builds no output head, while this
-                # checkpoint ties nothing and carries a real lm_head tensor of its own.
-                self.language_model.lm_head = nn.Linear(
-                    self.config.hidden_size, self.config.vocab_size, bias=False
-                )
+                if get_parallel().pp_group.is_last_rank:
+                    # note (MayDomine): The hybrid backbone builds no output head, while this
+                    # checkpoint ties nothing and carries a real lm_head tensor of its own.
+                    self.language_model.lm_head = ParallelLMHead(
+                        self.config.vocab_size,
+                        self.config.hidden_size,
+                        quant_config=quant_config,
+                        org_num_embeddings=self.config.vocab_size,
+                        prefix=add_prefix("lm_head", prefix),
+                    )
+                else:
+                    self.language_model.lm_head = None
             else:
                 pass
         else:
@@ -91,8 +104,8 @@ class MiniCPMOThinkerForCausalLM(nn.Module):
         return self.language_model.model
 
     @property
-    def lm_head(self) -> nn.Module:
-        return self.language_model.lm_head
+    def lm_head(self) -> nn.Module | None:
+        return getattr(self.language_model, "lm_head", None)
 
     def get_input_embeddings(self) -> nn.Module:
         return self.language_model.get_input_embeddings()
@@ -136,12 +149,17 @@ class MiniCPMOThinkerForCausalLM(nn.Module):
         else:
             pass
         # note (0xtoward): captured verify and prefill graphs rewrite these fixed buffers on replay.
-        head = self.language_model.lm_head.weight
+        head = self.lm_head
+        if head is None:
+            return
+        else:
+            pass
+        weight = head.weight
         self.speculative_hidden_rows = torch.empty(
             SPECULATIVE_HIDDEN_ROWS,
             self.config.hidden_size,
-            dtype=head.dtype,
-            device=head.device,
+            dtype=weight.dtype,
+            device=weight.device,
         )
         prefill_rows = (
             max_prefill_buffer_tokens()
@@ -151,10 +169,10 @@ class MiniCPMOThinkerForCausalLM(nn.Module):
         self.prefill_hidden_rows = torch.empty(
             max(SPECULATIVE_HIDDEN_ROWS, prefill_rows),
             self.config.hidden_size,
-            dtype=head.dtype,
-            device=head.device,
+            dtype=weight.dtype,
+            device=weight.device,
         )
-        self.language_model.model.register_forward_hook(
+        self.model.register_forward_hook(
             self.keep_speculative_hidden_rows, with_kwargs=True
         )
 
