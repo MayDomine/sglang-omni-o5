@@ -324,6 +324,7 @@ class SpeechHooks(BatchedSessionHooks):
             reference_audio=request.params.get("tts_reference_audio")
             or request.params.get("reference_audio")
             or self.reference_audio,
+            fc_mode=request.params.get("duplex_protocol") == "fc",
         )
         self.states[session_identity] = SpeechState(session_identity.id)
 
