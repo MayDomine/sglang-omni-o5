@@ -649,7 +649,7 @@ Suppose a client streams a recording that asks “Name three planets.” The rec
 
 ## Full-Duplex-Bench runbook
 
-This page runs [Full-Duplex-Bench](https://github.com/DanielLin94144/Full-Duplex-Bench) (FDB) v1.0 and v1.5 against any of the three strategies served by SGLang-Omni: MiniCPM-o 4.5 by default, or Qwen3-Omni or the cascade with `ENGINE` (see {ref}`Choosing the system under test <choosing-the-system-under-test>`). Every step is a subcommand of `python -m benchmarks.duplex.fdb`; the code is in `benchmarks/duplex/fdb/`.
+This page runs [Full-Duplex-Bench](https://github.com/DanielLin94144/Full-Duplex-Bench) (FDB) v1.0 and v1.5 against any of the three strategies served by SGLang-Omni: MiniCPM-o 4.5 by default, or Qwen3-Omni or the cascade with `ENGINE` (see {ref}`Choosing the system under test <choosing-the-system-under-test>`). Every step is a subcommand of `python -m benchmarks.duplex.fdb`; the code is in `benchmarks/duplex/fdb/`. The tool-calling Omni Agent (FC) benchmark is a separate runbook: see [Full-Duplex-Bench v3](full_duplex_bench_v3.md).
 
 ### What is measured
 
