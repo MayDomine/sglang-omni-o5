@@ -82,6 +82,13 @@ class TalkerAdapter(ARSessionAdapter):
     def close(self, session_identity: SessionIdentity) -> None:
         self.states.pop(session_identity, None)
 
+    def boundary_tokens_for(self, end_of_turn: bool) -> tuple[int, ...]:
+        """Reference O5 duplex condition boundaries: text_eos only when the turn ends, then audio_bos."""
+        if end_of_turn:
+            return (self.model.text_eos_token_id, *self.boundary_token_ids)
+        else:
+            return self.boundary_token_ids
+
     def prepare_unit(
         self,
         session_identity: SessionIdentity,
@@ -156,7 +163,7 @@ class TalkerAdapter(ARSessionAdapter):
         state.is_rollover_pending = unit_kind is not None and (
             state.history_length
             + len(thinker_result["talker_conditions"])
-            + len(self.boundary_token_ids)
+            + len(self.boundary_tokens_for(is_turn_end))
             + state.unit_speech_units * CODEC_CHUNK_SIZE
             + 1
             > self.max_request_length
@@ -191,7 +198,7 @@ class TalkerAdapter(ARSessionAdapter):
             ),
             text_embedding=self.model.emb_text,
             semantic_projector=self.model.projector_semantic,
-            boundary_tokens=self.boundary_token_ids,
+            boundary_tokens=self.boundary_tokens_for(payload.data["end_of_turn"]),
             normalize_projected_hidden=self.model.normalize_projected_hidden,
         )
         sampling_params = SamplingParams(
