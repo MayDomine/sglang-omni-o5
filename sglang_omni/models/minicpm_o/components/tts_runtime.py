@@ -27,7 +27,7 @@ from sglang_omni.scheduling.speaker_cache import estimate_cache_bytes
 
 SILENCE_PREFIX_LENGTH = 3
 CODEC_CHUNK_SIZE = 25
-# FC turn-start policy measured from the reference O5 Token2Wav:
+# FC turn-start policy measured from the reference O5.5 Token2Wav:
 # 3 pad tokens make the first window full (kDt = 25 + 3), the first chunk gets
 # a 160 ms zero prefix, the first two mel frames are floored, and a 30 ms
 # raised-cosine notch masks the silence-prefix/first-token seam.
@@ -260,7 +260,7 @@ class MiniCPMOVocoderRuntime:
                         pass
 
     def arm_fc_turn_start(self, state: MiniCPMOVocoderSessionState) -> None:
-        """Match the reference O5 FC turn-start policy for one speaking turn."""
+        """Match the reference O5.5 FC turn-start policy for one speaking turn."""
         state.fc_turn_armed = True
         state.fc_mel_floor_frames = FC_TURN_START_MEL_FLOOR_FRAMES
         state.fc_notch_centre = 2 * FC_TURN_START_PREFIX_TOKENS * SAMPLES_PER_MEL_FRAME

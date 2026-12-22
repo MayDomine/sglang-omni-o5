@@ -12,7 +12,7 @@ GENERATION_CONFIG_FILE = "generation_config.json"
 # Checkpoint fields that the duplex sampler schema uses under the same name.
 SAMPLING_FIELDS = ("temperature", "top_k", "top_p")
 
-# Assumed values. The MiniCPM-o 5 checkpoints declare none of these, so they keep
+# Assumed values. The MiniCPM-o 5.5 checkpoints declare none of these, so they keep
 # the 4.5 sampler defaults from MiniCPMODuplexSampling. A unit test pins them to
 # that schema, so a change there fails here instead of drifting silently.
 ASSUMED_DUPLEX_SAMPLING = {

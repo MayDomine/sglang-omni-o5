@@ -81,7 +81,7 @@ class StreamChunk:
     prompt: SpeakerPrompt
     caches: StreamCaches
     is_last_chunk: bool
-    # FC turn-start policy (reference O5): floor the first mel frames, notch the
+    # FC turn-start policy (reference O5.5): floor the first mel frames, notch the
     # seam at the silence-prefix boundary, and prepend the 160 ms zero prefix.
     fc_mel_floor_frames: int = 0
     fc_seam_notch: tuple[int, int] | None = None
@@ -109,7 +109,7 @@ def apply_fc_turn_start_postprocess(
     gate_pos: int,
     left_pad_samples: int,
 ) -> np.ndarray:
-    """Apply the reference O5 FC turn-start seam notch and first-chunk zero prefix."""
+    """Apply the reference O5.5 FC turn-start seam notch and first-chunk zero prefix."""
     if notch_centre is not None and notch_half > 0 and speech.shape[-1] > 0:
         length = speech.shape[-1]
         start = gate_pos

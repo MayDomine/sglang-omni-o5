@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Vision tower iteration with the MiniCPM-o 5 window merge inserted.
+"""Vision tower iteration with the MiniCPM-o 5.5 window merge inserted.
 
 The tower runs one stack of encoder layers, but this checkpoint merges patches
 partway up it: after layer six the tokens are reordered into windows, attended

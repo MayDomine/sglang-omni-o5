@@ -83,7 +83,7 @@ class TalkerAdapter(ARSessionAdapter):
         self.states.pop(session_identity, None)
 
     def boundary_tokens_for(self, end_of_turn: bool) -> tuple[int, ...]:
-        """Reference O5 duplex condition boundaries: text_eos only when the turn ends, then audio_bos."""
+        """Reference O5.5 duplex condition boundaries: text_eos only when the turn ends, then audio_bos."""
         if end_of_turn:
             return (self.model.text_eos_token_id, *self.boundary_token_ids)
         else:

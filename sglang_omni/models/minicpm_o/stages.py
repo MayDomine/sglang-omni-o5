@@ -395,7 +395,7 @@ def create_sglang_talker_executor_from_config(
         ),
     )
     overrides.setdefault("trust_remote_code", False)
-    # note (MayDomine): the talker backbone is a plain Llama, but a MiniCPM-o 5
+    # note (MayDomine): the talker backbone is a plain Llama, but a MiniCPM-o 5.5
     # checkpoint's outer config reports the thinker's hybrid text backbone.
     # SGLang keys its hybrid linear-attention backend on get_text_config(), so
     # the talker engine would route Llama attention to the GDN backend.

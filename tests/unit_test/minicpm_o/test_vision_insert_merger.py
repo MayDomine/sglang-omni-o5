@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Tests for the MiniCPM-o 5 window layout and patch merging."""
+"""Tests for the MiniCPM-o 5.5 window layout and patch merging."""
 
 from __future__ import annotations
 

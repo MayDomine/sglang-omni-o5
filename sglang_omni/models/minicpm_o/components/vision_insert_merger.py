@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Window layout and patch merging for the MiniCPM-o 5 vision tower.
+"""Window layout and patch merging for the MiniCPM-o 5.5 vision tower.
 
 The hybrid vision tower attends within small windows and merges every window
 into one token, so a slice's patch grid shrinks by the window size at that

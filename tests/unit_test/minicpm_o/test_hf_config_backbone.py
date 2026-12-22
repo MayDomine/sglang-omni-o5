@@ -15,22 +15,22 @@ from sglang_omni.models.minicpm_o.hf_config import (
     text_config_dict,
 )
 
-# 40 layers with every fourth one full attention, as a 5.0 checkpoint declares it.
-O5_LAYER_TYPES = [
+# 40 layers with every fourth one full attention, as a 5.5 checkpoint declares it.
+O5_5_LAYER_TYPES = [
     "full_attention" if (index + 1) % 4 == 0 else "linear_attention"
     for index in range(40)
 ]
 # The tokenizer and embedding widths differ by reserved slots; neither is the vocabulary size a test may assume.
-O5_VOCAB_SIZE = 248168
+O5_5_VOCAB_SIZE = 248168
 
 
-def o5_config(**overrides: object) -> MiniCPMOConfig:
+def o5_5_config(**overrides: object) -> MiniCPMOConfig:
     fields = {
         "attention_bias": False,
         "text_model_type": "qwen3_5_moe_text",
-        "layer_types": O5_LAYER_TYPES,
+        "layer_types": O5_5_LAYER_TYPES,
         "num_hidden_layers": 40,
-        "vocab_size": O5_VOCAB_SIZE,
+        "vocab_size": O5_5_VOCAB_SIZE,
         "vision_config": {"model_type": "siglip_vision_model"},
     }
     fields.update(overrides)
@@ -38,7 +38,7 @@ def o5_config(**overrides: object) -> MiniCPMOConfig:
 
 
 def test_full_attention_interval_from_forty_layers() -> None:
-    assert full_attention_interval(O5_LAYER_TYPES) == 4
+    assert full_attention_interval(O5_5_LAYER_TYPES) == 4
 
 
 def test_full_attention_interval_accepts_every_layer() -> None:
@@ -65,20 +65,20 @@ def test_full_attention_interval_is_none_without_any_full_layer() -> None:
 
 
 def test_is_qwen3_5_moe_backbone_reads_the_checkpoint_field() -> None:
-    assert is_qwen3_5_moe_backbone(o5_config())
+    assert is_qwen3_5_moe_backbone(o5_5_config())
     assert not is_qwen3_5_moe_backbone(MiniCPMOConfig(attention_bias=False))
 
 
-def test_text_config_dict_carries_the_interval_for_o5() -> None:
-    data = text_config_dict(o5_config())
+def test_text_config_dict_carries_the_interval_for_o5_5() -> None:
+    data = text_config_dict(o5_5_config())
     assert data["model_type"] == "qwen3_5_moe_text"
     assert data["architectures"] == ["Qwen3_5MoeForCausalLM"]
     assert data["full_attention_interval"] == 4
-    assert data["vocab_size"] == O5_VOCAB_SIZE
+    assert data["vocab_size"] == O5_5_VOCAB_SIZE
 
 
 def test_text_config_dict_drops_omni_sections() -> None:
-    data = text_config_dict(o5_config())
+    data = text_config_dict(o5_5_config())
     for key in ("vision_config", "audio_config", "tts_config", "slice_config"):
         assert key not in data
 
@@ -96,8 +96,8 @@ def test_derive_text_config_builds_a_qwen3_config_for_the_dense_backbone() -> No
     assert config.hidden_size == 4096
 
 
-def test_derive_text_config_accepts_the_o5_backbone() -> None:
-    config = derive_text_config(o5_config())
+def test_derive_text_config_accepts_the_o5_5_backbone() -> None:
+    config = derive_text_config(o5_5_config())
     assert isinstance(config, PretrainedConfig)
     assert config.model_type == "qwen3_5_moe_text"
     assert config.full_attention_interval == 4
@@ -109,7 +109,7 @@ def test_get_text_config_uses_the_engine_class_for_the_hybrid_backbone() -> None
     # on the full-attention backend, which fails during decode graph capture.
     qwen3_5 = pytest.importorskip("sglang.srt.configs.qwen3_5")
     qwen3_next = pytest.importorskip("sglang.srt.configs.qwen3_next")
-    config = o5_config().get_text_config()
+    config = o5_5_config().get_text_config()
     assert isinstance(config, qwen3_5.Qwen3_5MoeTextConfig)
     assert isinstance(config, qwen3_next.Qwen3NextConfig)
     assert config.full_attention_interval == 4
@@ -120,7 +120,7 @@ def test_get_text_config_keeps_the_outer_config_when_attention_bias_is_not_false
 ):
     # note (MayDomine): The talker sets attention_bias=true through
     # json_model_override_args to keep its Llama attention off the hybrid backend.
-    config = o5_config(attention_bias=True)
+    config = o5_5_config(attention_bias=True)
     assert config.get_text_config() is config
 
 

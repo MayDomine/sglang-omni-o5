@@ -12,7 +12,7 @@ from sglang_omni.models.minicpm_o.native_config import (
     MiniCPMODuplexSampling,
 )
 
-# The values a 5.0 checkpoint ships; see generation_config.json in the model directory.
+# The values a 5.5 checkpoint ships; see generation_config.json in the model directory.
 CHECKPOINT_GENERATION_CONFIG = {
     "do_sample": True,
     "temperature": 0.6,

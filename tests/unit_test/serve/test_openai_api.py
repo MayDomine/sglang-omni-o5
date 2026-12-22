@@ -1835,7 +1835,7 @@ def test_chat_request_forwards_video_options(
 
 def test_chat_request_forwards_mm_processor_kwargs() -> None:
     req = ChatCompletionRequest(
-        model="MiniCPM-o-5",
+        model="MiniCPM-o-5.5",
         messages=[{"role": "user", "content": "hello"}],
         mm_processor_kwargs={"max_slice_nums": 1, "use_image_id": False},
     )

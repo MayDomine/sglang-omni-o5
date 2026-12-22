@@ -107,7 +107,7 @@ class MiniCPMOTalkerForCausalLM(nn.Module):
         """Return (T+boundary, hidden) condition embeddings, including boundary tokens."""
         # note (MayDomine): the text end marker is part of the condition even when
         # the checkpoint names the layout tokens_and_hidden_merge. Without it the
-        # MiniCPM-o 5 talker stops at the first clause and drops the sentence tail
+        # MiniCPM-o 5.5 talker stops at the first clause and drops the sentence tail
         # (measured by ASR against the thinker text).
         boundary_tokens = (self.text_eos_token_id, self.audio_bos_token_id)
         return build_tts_condition(

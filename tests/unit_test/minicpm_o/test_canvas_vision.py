@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Accelerator test for the MiniCPM-o 5 vision tower insertion."""
+"""Accelerator test for the MiniCPM-o 5.5 vision tower insertion."""
 
 from __future__ import annotations
 

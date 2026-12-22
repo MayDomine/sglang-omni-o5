@@ -4,7 +4,7 @@ This page describes the Omni Agent FC evaluation against [Full-Duplex-Bench v3](
 
 ## What the benchmark measures
 
-Full-Duplex-Bench v3 (FDB v3) has 100 recorded cases from human speakers with natural disfluency, self-corrections and interruptions. Each case asks a voice agent to complete a task by calling deterministic mock APIs, often in a chain across several tools. The Omni Agent FC setup runs those cases through MiniCPM-o 5's FC tool-calling protocol: the model listens and speaks every second, writes tool calls in the non-spoken slot, and the evaluation client executes the tools and returns their outputs.
+Full-Duplex-Bench v3 (FDB v3) has 100 recorded cases from human speakers with natural disfluency, self-corrections and interruptions. Each case asks a voice agent to complete a task by calling deterministic mock APIs, often in a chain across several tools. The Omni Agent FC setup runs those cases through MiniCPM-o 5.5's FC tool-calling protocol: the model listens and speaks every second, writes tool calls in the non-spoken slot, and the evaluation client executes the tools and returns their outputs.
 
 The benchmark is not a conversation-quality or turn-taking run in the style of v1.0/v1.5. A case succeeds only when the agent selects the right tools, fills their arguments correctly, and delivers a spoken reply that addresses the user's intent. Report the metrics below together; `Pass@1` is the strict headline, and the component metrics show where cases fail.
 
@@ -15,7 +15,7 @@ The server must run a MiniCPM-o checkpoint with the FC slot tokens and a deploym
 Launch it with the FC example configuration, from the repository root:
 
 ```bash
-sgl-omni serve --config examples/configs/minicpm_o5_duplex_fc.yaml \
+sgl-omni serve --config examples/configs/minicpm_o5_5_duplex_fc.yaml \
   --enable-realtime --port 8000
 ```
 

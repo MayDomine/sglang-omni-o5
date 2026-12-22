@@ -50,7 +50,7 @@ def launch_config_override() -> Path | None:
 
     The checkpoints the runbook ships (MiniCPM-o 4.5, Qwen3-Omni, the cascade)
     launch from a model path or a repository config. A checkpoint whose stages
-    span two GPUs and whose engine needs its own placement (MiniCPM-o 5) is
+    span two GPUs and whose engine needs its own placement (MiniCPM-o 5.5) is
     served from a config file instead, selected with FDB_LAUNCH_CONFIG.
     """
     value = os.environ.get("FDB_LAUNCH_CONFIG")
