@@ -233,6 +233,8 @@ class ChatCompletionRequest(BaseModel):
     max_completion_tokens: int | None = Field(default=None, ge=1)
     stop: str | list[str] | None = None
     seed: int | None = None
+    num_beams: int | None = Field(default=None, ge=1)
+    beam_width: int | None = Field(default=None, ge=1)
 
     # Streaming
     stream: bool = False
@@ -289,6 +291,22 @@ class ChatCompletionRequest(BaseModel):
         else:
             pass
         return self
+
+    @model_validator(mode="after")
+    def validate_beam_width(self) -> ChatCompletionRequest:
+        if (
+            self.num_beams is not None
+            and self.beam_width is not None
+            and self.num_beams != self.beam_width
+        ):
+            raise ValueError("num_beams and beam_width must agree when both are set")
+        else:
+            pass
+        return self
+
+    @property
+    def effective_beam_width(self) -> int | None:
+        return self.num_beams if self.num_beams is not None else self.beam_width
 
     @property
     def effective_max_tokens(self) -> int | None:

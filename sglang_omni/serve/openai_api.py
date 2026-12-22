@@ -1059,6 +1059,20 @@ def register_chat_completions(app: FastAPI) -> None:
         created = int(time.time())
         model = req.model or default_model
 
+        beam_width = req.effective_beam_width or 1
+        if beam_width > 1 and req.stream:
+            raise HTTPException(
+                status_code=400,
+                detail="beam_width > 1 returns final text only; set stream to false",
+            )
+        elif beam_width > 1 and req.stop:
+            raise HTTPException(
+                status_code=400,
+                detail="beam_width > 1 does not support stop strings; use stop_token_ids",
+            )
+        else:
+            pass
+
         gen_req = build_chat_generate_request(req)
 
         # Determine audio format from request
@@ -1415,6 +1429,7 @@ def build_chat_generate_request(req: ChatCompletionRequest) -> GenerateRequest:
         stop=stop,
         seed=req.seed,
         max_new_tokens=req.effective_max_tokens,
+        beam_width=req.effective_beam_width,
     )
 
     # Convert messages

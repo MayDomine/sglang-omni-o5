@@ -54,19 +54,36 @@ HUGGING_FACE_UNREACHED_SCORE = -1e8
 
 
 def make_coordinator(
-    *, spec_algorithm: SpeculativeAlgorithm = SpeculativeAlgorithm.NONE
+    *,
+    spec_algorithm: SpeculativeAlgorithm = SpeculativeAlgorithm.NONE,
+    req_to_token_pool: SimpleNamespace | None = None,
+    supports_mamba: bool = False,
 ) -> OmniBeamCoordinator:
     return OmniBeamCoordinator(
         model_config=DenseModelConfig(vocab_size=16),
         spec_algorithm=spec_algorithm,
         dllm_enabled=False,
         max_req_len=64,
-        req_to_token_pool=SimpleNamespace(size=8, device=torch.device("cpu")),
+        req_to_token_pool=req_to_token_pool
+        or SimpleNamespace(size=8, device=torch.device("cpu")),
         token_to_kv_pool_allocator=None,
         tree_cache=SimpleNamespace(
-            supports_swa=lambda: False, supports_mamba=lambda: False
+            supports_swa=lambda: False, supports_mamba=lambda: supports_mamba
         ),
         future_map=None,
+    )
+
+
+def make_mamba_pool(*, available_state_slots: int) -> SimpleNamespace:
+    return SimpleNamespace(
+        size=8,
+        device=torch.device("cpu"),
+        holds_state_slots=True,
+        state=SimpleNamespace(
+            slots=SimpleNamespace(
+                available_size=lambda: available_state_slots,
+            )
+        ),
     )
 
 
@@ -970,7 +987,11 @@ def single_gpu_runtime(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         beam_search,
         "get_memory",
-        lambda: SimpleNamespace(enable_hierarchical_cache=False, enable_hisparse=False),
+        lambda: SimpleNamespace(
+            enable_hierarchical_cache=False,
+            enable_hisparse=False,
+            disable_radix_cache=True,
+        ),
     )
 
 
@@ -985,6 +1006,58 @@ def test_beam_requests_are_rejected_on_a_speculative_server_as_a_caller_error(
     assert error == "beam_width > 1 does not support speculative decoding."
     assert generation_error_status_code(ValueError(error)) == 400
     assert make_coordinator().beam_request_error(make_leader(), settings) is None
+
+
+def test_beam_requests_allow_a_mamba_model_with_per_row_state_slots(
+    single_gpu_runtime: None,
+) -> None:
+    settings = BeamSearchSettings(beam_width=3, diversity_rate=0.0, logit_rules=None)
+    coordinator = make_coordinator(
+        req_to_token_pool=make_mamba_pool(available_state_slots=16),
+        supports_mamba=True,
+    )
+
+    assert coordinator.beam_request_error(make_leader(), settings) is None
+
+
+def test_beam_requests_reject_mamba_when_the_radix_cache_is_enabled(
+    single_gpu_runtime: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        beam_search,
+        "get_memory",
+        lambda: SimpleNamespace(
+            enable_hierarchical_cache=False,
+            enable_hisparse=False,
+            disable_radix_cache=False,
+        ),
+    )
+    settings = BeamSearchSettings(beam_width=3, diversity_rate=0.0, logit_rules=None)
+    coordinator = make_coordinator(
+        req_to_token_pool=make_mamba_pool(available_state_slots=16),
+        supports_mamba=True,
+    )
+
+    error = coordinator.beam_request_error(make_leader(), settings)
+
+    assert error is not None and "mamba caches" in error
+    assert generation_error_status_code(ValueError(error)) == 400
+
+
+def test_beam_requests_need_recurrent_state_slots_for_members_and_scratch(
+    single_gpu_runtime: None,
+) -> None:
+    settings = BeamSearchSettings(beam_width=5, diversity_rate=0.0, logit_rules=None)
+    coordinator = make_coordinator(
+        req_to_token_pool=make_mamba_pool(available_state_slots=8),
+        supports_mamba=True,
+    )
+
+    error = coordinator.beam_request_error(make_leader(), settings)
+
+    assert error is not None
+    assert "needs 9 additional recurrent state slots" in error
+    assert generation_error_status_code(ValueError(error)) == 400
 
 
 @pytest.mark.parametrize(
