@@ -924,6 +924,24 @@ def test_the_thinker_draft_is_off_by_default_and_follows_the_speculative_setting
     assert overrides.get("speculative_algorithm") == served_algorithm
 
 
+@pytest.mark.parametrize(
+    "config_name",
+    ["minicpm_o5_5_session.yaml", "minicpm_o5_5_duplex_fc.yaml"],
+)
+def test_duplex_example_configs_enable_float16_speech(config_name: str) -> None:
+    """The shipped duplex configs use FP16 speech, matching the o4.5 latency and memory result."""
+    config = ConfigManager.from_file(
+        str(Path(__file__).parents[3] / "examples/configs" / config_name)
+    ).config
+    assert config.stage_factory_kwargs("speech")["dtype"] == "float16"
+
+
+def test_duplex_speech_rejects_an_unknown_dtype() -> None:
+    """An unsupported vocoder dtype fails at config load before any stage starts."""
+    with pytest.raises(ValidationError, match="dtype"):
+        MiniCPMODuplexPipelineConfig(model_path="unused", speech={"dtype": "float8"})
+
+
 @pytest.mark.parametrize("max_graph_streams", [0, 5])
 def test_npu_chunk_graph_width_rejects_unsupported_limits(
     max_graph_streams: int,

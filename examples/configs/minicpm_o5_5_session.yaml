@@ -15,6 +15,8 @@ sampling:
   speak_threshold: 0.3
   strict_unit: true
   log_prob: true
+speech:
+  dtype: float16
 stages:
   perception:
     gpu: 1

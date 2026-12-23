@@ -33,6 +33,7 @@ sampling:
 # Top-level speech settings, not fields of stages.speech. n_timesteps is the
 # flow-matching step count and should match the checkpoint (5 in this example).
 speech:
+  dtype: float16
   n_timesteps: 5
 stages:
   perception:
