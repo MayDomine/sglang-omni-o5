@@ -2478,6 +2478,31 @@ def test_binary_threshold_is_overridable_per_session() -> None:
     ]
 
 
+def test_binary_decisions_use_each_rows_own_threshold_in_one_batch() -> None:
+    runner = duplex_runner(SPECIAL_TOKENS)
+    decisive = binary_state(speak_threshold=0.4)
+    cautious = binary_state(speak_threshold=0.6)
+    logits = unit_logits(
+        {SPECIAL_TOKENS.listen: 0.0, SPECIAL_TOKENS.speak: 4.0},
+        {SPECIAL_TOKENS.listen: 4.0, SPECIAL_TOKENS.speak: 0.0},
+    )
+
+    token_ids = sample(
+        runner,
+        logits,
+        [
+            unit_request(decisive, generation_step=0),
+            unit_request(cautious, generation_step=0),
+        ],
+    )
+
+    assert token_ids == [SPECIAL_TOKENS.speak, SPECIAL_TOKENS.listen]
+    assert decisive.speak_probability == pytest.approx(
+        math.exp(4.0) / (1.0 + math.exp(4.0))
+    )
+    assert cautious.speak_probability == pytest.approx(1.0 / (math.exp(4.0) + 1.0))
+
+
 def test_legacy_decision_is_unchanged_by_the_binary_fields() -> None:
     """With the legacy mode a third token still wins, as the full draw did before."""
     runner = duplex_runner(SPECIAL_TOKENS)

@@ -406,10 +406,10 @@ def duplex_sample_batch(
         binary_probabilities = listen_speak_probability(
             logits[torch.tensor(binary_rows, dtype=torch.long, device=device)],
             special_tokens,
-        )
+        ).tolist()
         for position, row in enumerate(binary_rows):
             thinker_state = thinker_states[row]
-            probability = float(binary_probabilities[position])
+            probability = binary_probabilities[position]
             thinker_state.speak_probability = probability
             if not thinker_state.is_turn_ended:
                 # note (MayDomine): A turn already speaking cannot listen mid-unit.
@@ -442,9 +442,9 @@ def duplex_sample_batch(
         probabilities = listen_speak_probability(
             logits[torch.tensor(probability_rows, dtype=torch.long, device=device)],
             special_tokens,
-        )
+        ).tolist()
         for position, row in enumerate(probability_rows):
-            thinker_states[row].speak_probability = float(probabilities[position])
+            thinker_states[row].speak_probability = probabilities[position]
     else:
         pass
 
