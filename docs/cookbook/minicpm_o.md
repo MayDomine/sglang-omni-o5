@@ -226,6 +226,8 @@ The FC settings in `sampling` are:
 
 `speech` is the top-level `MiniCPMODuplexSpeech` configuration, not a stage entry. `speech.n_timesteps` is the number of flow-matching steps per speech chunk and must match the checkpoint; the example uses 5. Stage placement stays in `stages`: the thinker runs on GPU 0, and perception, talker and speech share GPU 1. The window and hybrid-backbone radix-cache settings mean the same thing as in the ordinary full-duplex deployment; see the [Full-Duplex Guide](../developer_reference/full_duplex_guide.md#native-full-duplex-minicpm-o). `max_sessions` limits concurrent sessions; keep it at 1 when a client drives FC lock-step.
 
+On a 2x H100 80GB server, `examples/configs/minicpm_o5_5_duplex_fc_tp2.yaml` runs the thinker as one TP=2, EP=2 engine across GPU 0 and GPU 1. Perception and speech share GPU 0 with thinker rank 0, and the talker runs alone on GPU 1 beside thinker rank 1; `mps` stays off because the colocated stages time-slice the GPUs without an MPS daemon.
+
 ### FC session and tool flow
 
 An FC session receives its prompt around the reference audio in `session.update`:

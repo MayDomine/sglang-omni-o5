@@ -40,6 +40,7 @@ from sglang_omni.models.minicpm_o.native_thinker_model_runner import (
 )
 from sglang_omni.models.minicpm_o.session_adapters import ThinkerAdapter
 from sglang_omni.platforms import current_platform
+from sglang_omni.scheduling.bootstrap import InfrastructureOptions
 from sglang_omni.scheduling.engine_factory import SGLangGenerationEngineBuilder
 from sglang_omni.scheduling.generation_batch_policy import (
     CudaGraphBackend,
@@ -93,11 +94,32 @@ class MiniCPMOThinkerEngineBuilder(SGLangGenerationEngineBuilder):
     is_draft_enabled: bool
 
     def __init__(
-        self, *, window: MiniCPMODuplexWindow = DEFAULT_WINDOW_SETTINGS
+        self,
+        *,
+        window: MiniCPMODuplexWindow = DEFAULT_WINDOW_SETTINGS,
+        tp_rank: int = 0,
+        tp_size: int = 1,
+        nccl_port: int | None = None,
     ) -> None:
+        if tp_size < 1:
+            raise ValueError(f"MiniCPM-o thinker tp_size must be >= 1, got {tp_size}")
+        else:
+            pass
+        if not 0 <= tp_rank < tp_size:
+            raise ValueError(
+                f"MiniCPM-o thinker tp_rank must be in [0, {tp_size}), got {tp_rank}"
+            )
+        else:
+            pass
         self.window = window
+        self.tp_rank = tp_rank
+        self.tp_size = tp_size
+        self.nccl_port = nccl_port
         self.is_draft_enabled = False
         self.hybrid_backbone = False
+
+    def infra_kwargs(self) -> InfrastructureOptions:
+        return {"tp_rank": self.tp_rank, "nccl_port": self.nccl_port}
 
     def generation_defaults(
         self, *, dtype: str
@@ -131,6 +153,35 @@ class MiniCPMOThinkerEngineBuilder(SGLangGenerationEngineBuilder):
         return defaults
 
     def adjust_overrides(self, overrides: dict[str, object]) -> None:
+        requested_tp_size = overrides.get("tp_size")
+        if requested_tp_size is not None and int(requested_tp_size) != self.tp_size:
+            raise ValueError(
+                f"MiniCPM-o thinker engine.tp_size={requested_tp_size} conflicts with "
+                f"stage tp_size={self.tp_size}; set tp_size on the stage"
+            )
+        else:
+            pass
+        overrides["tp_size"] = self.tp_size
+        ep_size = overrides.get("ep_size", 1)
+        if isinstance(ep_size, bool) or not isinstance(ep_size, int) or ep_size < 1:
+            raise ValueError(
+                f"MiniCPM-o thinker ep_size must be a positive integer, got {ep_size!r}"
+            )
+        elif ep_size > 1:
+            if self.tp_size <= 1:
+                raise ValueError(
+                    "MiniCPM-o thinker expert parallelism requires tp_size > 1, "
+                    f"got ep_size={ep_size} with tp_size={self.tp_size}"
+                )
+            elif ep_size > self.tp_size or self.tp_size % ep_size != 0:
+                raise ValueError(
+                    f"MiniCPM-o thinker ep_size={ep_size} must divide "
+                    f"tp_size={self.tp_size}"
+                )
+            else:
+                pass
+        else:
+            pass
         # note (bianyutong): the thinker drafts in its own code, so its algorithm leaves before SGLang's server args.
         if overrides.get("speculative_algorithm") == SILENCE_HYPOTHESIS_ALGORITHM:
             overrides.pop("speculative_algorithm")

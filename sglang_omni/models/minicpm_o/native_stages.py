@@ -609,6 +609,9 @@ def create_thinker_scheduler(
     *,
     device: str | None = None,
     gpu_id: int | None = None,
+    tp_rank: int = 0,
+    tp_size: int = 1,
+    nccl_port: int | None = None,
     dtype: str = "bfloat16",
     server_args_overrides: dict[str, JsonValue] | None = None,
     total_gpu_memory_fraction: float | None = None,
@@ -626,7 +629,10 @@ def create_thinker_scheduler(
             basic_window_high_tokens=basic_window_high_tokens,
             basic_window_low_tokens=basic_window_low_tokens,
             cut_strategy=cut_strategy,
-        )
+        ),
+        tp_rank=tp_rank,
+        tp_size=tp_size,
+        nccl_port=nccl_port,
     )
     if kv_cache_tokens is None:
         return builder.build(
@@ -658,10 +664,11 @@ def create_thinker_scheduler(
             is_dflash=False,
             speculative_draft_attention_backend=None,
         )
+        kv_heads_per_rank = max(1, text_config.num_key_value_heads // tp_size)
         kv_bytes_per_token = (
             2
             * text_config.num_hidden_layers
-            * text_config.num_key_value_heads
+            * kv_heads_per_rank
             * text_config.head_dim
             * cache_dtype.itemsize
         )
@@ -669,6 +676,7 @@ def create_thinker_scheduler(
         logger.info(
             f"MiniCPM-o thinker KV pool sized from max_sessions: "
             f"kv_cache_tokens={kv_cache_tokens} "
+            f"tp_size={tp_size} kv_heads_per_rank={kv_heads_per_rank} "
             f"kv_bytes_per_token={kv_bytes_per_token} "
             f"kv_cache_bytes={kv_cache_bytes} "
             f"total_gpu_memory_fraction={total_gpu_memory_fraction}"
