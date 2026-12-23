@@ -297,6 +297,7 @@ class Token2Wav(torch.nn.Module):
         device: torch.device,
         dtype: torch.dtype = torch.float32,
         n_timesteps: int = 10,
+        hift_weights_file: str = "hift.pt",
     ) -> None:
         super().__init__()
         if n_timesteps <= 0:
@@ -339,7 +340,7 @@ class Token2Wav(torch.nn.Module):
         self.flow.to(device).eval()
         self.hift = HiFTGenerator()
         weights = torch.load(
-            model_path / "hift.pt", map_location="cpu", weights_only=True
+            model_path / hift_weights_file, map_location="cpu", weights_only=True
         )
         self.hift.load_state_dict(
             {key.removeprefix("generator."): value for key, value in weights.items()},

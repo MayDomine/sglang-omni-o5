@@ -6,7 +6,7 @@ config_cls: MiniCPMODuplexPipelineConfig
 model_path: /path/to/MiniCPM-o-5.5
 # Set to 1 when a lock-step client drives one conversation at a time.
 max_sessions: 2
-reference_audio: /path/to/MiniCPM-o-5.5/assets/HT_ref_audio.wav
+reference_audio: /path/to/MiniCPM-o-5.5/assets/ref_audio_en.wav
 window:
   sliding_window_mode: basic
   basic_window_high_tokens: 8000

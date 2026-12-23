@@ -25,6 +25,7 @@ from sglang_omni.models.minicpm_o.components.audio_encoder import (
 from sglang_omni.models.minicpm_o.components.code2wav import (
     OUTPUT_SAMPLE_RATE,
     MiniCPMOCode2Wav,
+    default_reference_audio,
 )
 from sglang_omni.models.minicpm_o.components.image_encoder import MiniCPMOImageEncoder
 from sglang_omni.models.minicpm_o.components.streaming_perception import (
@@ -569,14 +570,23 @@ def create_perception_scheduler(
         model_path, device=device, dtype=dtype, downsample_mode=downsample_mode
     )
     processor = AutoProcessor.from_pretrained(model_path, trust_remote_code=True)
+    resolved_reference_audio = (
+        reference_audio
+        if reference_audio is not None
+        else default_reference_audio(str(resolve_model_path(model_path)))
+    )
+    if resolved_reference_audio is None:
+        raise FileNotFoundError(
+            "MiniCPM-o duplex speech needs reference audio: set reference_audio in the "
+            "config or add assets/HT_ref_audio.wav or assets/ref_audio_en.wav to the checkpoint"
+        )
+    else:
+        pass
     hooks = PerceptionHooks(
         tokenizer,
         processor,
         encoder,
-        reference_audio=Path(
-            reference_audio
-            or Path(resolve_model_path(model_path)) / "assets" / "HT_ref_audio.wav"
-        ).read_bytes(),
+        reference_audio=Path(resolved_reference_audio).read_bytes(),
         image_encoder=image_encoder,
         mel_filter_bank=LogMelFilterBank.from_feature_extractor(
             processor.audio_processor

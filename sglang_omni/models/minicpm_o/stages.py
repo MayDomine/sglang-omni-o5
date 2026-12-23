@@ -28,7 +28,10 @@ from sglang_omni.models.minicpm_o.bootstrap import (
     create_thinker_scheduler,
 )
 from sglang_omni.models.minicpm_o.components.audio_encoder import MiniCPMOAudioEncoder
-from sglang_omni.models.minicpm_o.components.code2wav import MiniCPMOCode2Wav
+from sglang_omni.models.minicpm_o.components.code2wav import (
+    MiniCPMOCode2Wav,
+    resolve_token2wav_assets,
+)
 from sglang_omni.models.minicpm_o.components.image_encoder import MiniCPMOImageEncoder
 from sglang_omni.models.minicpm_o.components.preprocessor import MiniCPMOPreprocessor
 from sglang_omni.models.minicpm_o.components.token2wav.vocoder import (
@@ -156,9 +159,8 @@ def create_preprocessing_executor(
 def create_reference_executor(
     model_path: str, *, max_concurrency: int, cache_entries: int, cache_bytes: int
 ) -> SimpleScheduler[StagePayload, StagePayload]:
-    encoder = SpeakerReferenceEncoder(
-        Path(resolve_model_path(model_path)) / "assets" / "token2wav"
-    )
+    asset_directory, _ = resolve_token2wav_assets(str(resolve_model_path(model_path)))
+    encoder = SpeakerReferenceEncoder(Path(asset_directory))
     service = ReferenceEncodeService(
         encoder, max_items=cache_entries, max_bytes=cache_bytes
     )
