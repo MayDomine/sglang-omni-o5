@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 import torch
 
+from sglang_omni.config.manager import ConfigManager
 from sglang_omni.models.minicpm_o.components.canvas_vision import (
     CanvasPatchMerger,
     DownsampleMLP,
@@ -76,6 +77,31 @@ def test_canvas_path_rejects_a_non_two_by_two_window_kernel() -> None:
 def test_unknown_mode_is_rejected_by_the_divisor() -> None:
     with pytest.raises(ValueError, match="downsample_mode"):
         token_divisor_for("8x")
+
+
+@pytest.mark.parametrize(
+    ("config_name", "expected_config_cls", "thinker_tp_size"),
+    [
+        ("minicpm_o5_5_chat.yaml", MiniCPMOPipelineConfig, 1),
+        ("minicpm_o5_5_chat_tp2.yaml", MiniCPMOPipelineConfig, 2),
+        ("minicpm_o5_5_speech.yaml", MiniCPMOSpeechPipelineConfig, 1),
+        ("minicpm_o5_5_speech_tp2.yaml", MiniCPMOSpeechPipelineConfig, 2),
+    ],
+)
+def test_o5_5_simplex_example_configs_select_4x_and_tp2(
+    config_name: str,
+    expected_config_cls: type,
+    thinker_tp_size: int,
+) -> None:
+    """The shipped chat and speech examples carry the 4x vision mode and their TP setting to the stages."""
+    config = ConfigManager.from_file(
+        str(REPO_ROOT / "examples" / "configs" / config_name)
+    ).config
+    assert type(config) is expected_config_cls
+    assert config.downsample_mode == "4x"
+    assert config.stage_named("thinker").tp_size == thinker_tp_size
+    assert config.stage_factory_kwargs("preprocessing")["downsample_mode"] == "4x"
+    assert config.stage_factory_kwargs("image_encoder")["downsample_mode"] == "4x"
 
 
 def test_pipeline_config_defaults_to_16x_and_reaches_both_stages() -> None:
