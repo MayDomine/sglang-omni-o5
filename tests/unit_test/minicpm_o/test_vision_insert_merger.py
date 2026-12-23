@@ -55,6 +55,55 @@ def test_window_layout_accepts_a_grid_that_does_not_fill_windows() -> None:
     assert int(lengths.sum()) == 31 * 32
 
 
+def loop_window_layout(
+    tgt_sizes: torch.Tensor, window_kernel: tuple[int, int]
+) -> tuple[torch.Tensor, torch.Tensor, int]:
+    """The per-window Python loop, kept here as the vectorized reference."""
+    window_h, window_w = window_kernel
+    device = tgt_sizes.device
+    indices: list[torch.Tensor] = []
+    lengths: list[int] = []
+    offset = 0
+    for height, width in tgt_sizes.tolist():
+        grid = torch.arange(height * width, device=device).reshape(height, width)
+        for row in range(0, height, window_h):
+            for column in range(0, width, window_w):
+                window = grid[
+                    row : min(row + window_h, height),
+                    column : min(column + window_w, width),
+                ]
+                indices.append(window.reshape(-1) + offset)
+                lengths.append(int(window.numel()))
+        offset += height * width
+    return (
+        torch.cat(indices),
+        torch.tensor(lengths, dtype=torch.int32, device=device),
+        max(lengths),
+    )
+
+
+@pytest.mark.parametrize(
+    "grids",
+    [
+        [(5, 5)],
+        [(31, 32)],
+        [(5, 5), (7, 9), (4, 6)],
+        [(32, 32), (33, 17)],
+    ],
+)
+def test_window_layout_matches_the_per_window_loop(
+    grids: list[tuple[int, int]],
+) -> None:
+    tgt_sizes = torch.tensor(grids)
+    index, lengths, longest = window_attention_layout(tgt_sizes)
+    expected_index, expected_lengths, expected_longest = loop_window_layout(
+        tgt_sizes, (2, 2)
+    )
+    assert torch.equal(index, expected_index)
+    assert torch.equal(lengths, expected_lengths)
+    assert longest == expected_longest
+
+
 def test_merge_returns_one_row_per_window_and_the_new_grid() -> None:
     tgt_sizes = torch.tensor([SLICE_GRID])
     hidden = torch.zeros(1, 32 * 32, 8)
@@ -75,6 +124,26 @@ def test_merge_keeps_window_order_and_takes_the_window_mean() -> None:
     # The first window covers patches 0, 1, 32, 33.
     assert flat[0].tolist() == [0.0, 1.0, 32.0, 33.0]
     assert residual[0].tolist() == [16.5]
+
+
+def test_merge_uses_each_images_own_patch_offset() -> None:
+    tgt_sizes = torch.tensor([(4, 4), (2, 4)])
+    hidden = torch.arange(24, dtype=torch.float32).reshape(1, 24, 1)
+    merged, new_sizes = merge_window_patches(
+        hidden, tgt_sizes, image_patch_offsets(tgt_sizes)
+    )
+    first_flat, first_residual = merged[0]
+    second_flat, second_residual = merged[1]
+    assert first_flat.tolist() == [
+        [0.0, 1.0, 4.0, 5.0],
+        [2.0, 3.0, 6.0, 7.0],
+        [8.0, 9.0, 12.0, 13.0],
+        [10.0, 11.0, 14.0, 15.0],
+    ]
+    assert second_flat.tolist() == [[16.0, 17.0, 20.0, 21.0], [18.0, 19.0, 22.0, 23.0]]
+    assert first_residual.tolist() == [[2.5], [4.5], [10.5], [12.5]]
+    assert second_residual.tolist() == [[18.5], [20.5]]
+    assert new_sizes.tolist() == [[2, 2], [1, 2]]
 
 
 def test_merge_handles_two_images_with_different_grids() -> None:

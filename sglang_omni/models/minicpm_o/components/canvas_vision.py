@@ -94,12 +94,24 @@ class WindowMergeBlock(nn.Module):
         merged_rows, new_tgt_sizes = merge_window_patches(
             hidden_states, tgt_sizes, image_offsets, self.merge_kernel
         )
-        outputs = [
-            self.linear_2(self.act(self.linear_1(self.pre_norm(flat)))) + mean
-            for flat, mean in merged_rows
-        ]
+        flat_rows = (
+            merged_rows[0][0]
+            if len(merged_rows) == 1
+            else torch.cat([flat for flat, _ in merged_rows], dim=0)
+        )
+        projected = self.linear_2(self.act(self.linear_1(self.pre_norm(flat_rows))))
+        if len(merged_rows) == 1:
+            merged = projected + merged_rows[0][1]
+        else:
+            pieces = []
+            start = 0
+            for _, mean in merged_rows:
+                end = start + mean.shape[0]
+                pieces.append(projected[start:end] + mean)
+                start = end
+            merged = torch.cat(pieces, dim=0)
         return (
-            torch.cat(outputs, dim=0).unsqueeze(0),
+            merged.unsqueeze(0),
             new_tgt_sizes,
             image_patch_offsets(new_tgt_sizes),
         )

@@ -51,25 +51,31 @@ def window_attention_layout(
     window_h, window_w = window_kernel
     device = tgt_sizes.device
     indices: list[torch.Tensor] = []
-    lengths: list[int] = []
+    lengths: list[torch.Tensor] = []
+    longest_window = 0
     offset = 0
-    for height, width in tgt_sizes:
-        height = as_int(height)
-        width = as_int(width)
-        grid = torch.arange(height * width, device=device).reshape(height, width)
-        for row in range(0, height, window_h):
-            for column in range(0, width, window_w):
-                window = grid[
-                    row : min(row + window_h, height),
-                    column : min(column + window_w, width),
-                ]
-                indices.append(window.reshape(-1) + offset)
-                lengths.append(int(window.numel()))
+    kernel_rows = torch.arange(window_h, device=device)
+    kernel_cols = torch.arange(window_w, device=device)
+    for height, width in tgt_sizes.tolist():
+        window_rows = (height + window_h - 1) // window_h
+        window_cols = (width + window_w - 1) // window_w
+        patch_rows = (torch.arange(window_rows, device=device) * window_h)[
+            :, None, None, None
+        ] + kernel_rows[None, None, :, None]
+        patch_cols = (torch.arange(window_cols, device=device) * window_w)[
+            None, :, None, None
+        ] + kernel_cols[None, None, None, :]
+        in_bounds = (patch_rows < height) & (patch_cols < width)
+        patch_indices = offset + patch_rows * width + patch_cols
+        indices.append(patch_indices[in_bounds])
+        window_lengths = in_bounds.sum(dim=(2, 3)).reshape(-1)
+        lengths.append(window_lengths)
+        longest_window = max(longest_window, int(window_lengths.max()))
         offset += height * width
     return (
         torch.cat(indices),
-        torch.tensor(lengths, dtype=torch.int32, device=device),
-        max(lengths),
+        torch.cat(lengths).to(torch.int32),
+        longest_window,
     )
 
 
@@ -96,11 +102,20 @@ def merge_window_patches(
     detail rather than replacing what the tower already encoded.
     """
     merge_h, merge_w = merge_kernel
-    merged: list[tuple[torch.Tensor, torch.Tensor]] = []
-    new_sizes = torch.zeros_like(tgt_sizes)
-    for index, (height, width) in enumerate(tgt_sizes):
-        height = as_int(height)
-        width = as_int(width)
+    sizes = tgt_sizes.tolist()
+    if not sizes:
+        return [], torch.zeros_like(tgt_sizes)
+    else:
+        pass
+    offsets = image_offsets.tolist()
+    device = tgt_sizes.device
+    hidden_dim = hidden_states.shape[-1]
+    kernel_rows = torch.arange(merge_h, device=device)
+    kernel_cols = torch.arange(merge_w, device=device)
+    index_parts: list[torch.Tensor] = []
+    row_counts: list[int] = []
+    new_grids: list[list[int]] = []
+    for index, (height, width) in enumerate(sizes):
         if height % merge_h != 0 or width % merge_w != 0:
             raise ValueError(
                 f"patch grid {height}x{width} is not divisible by the merge "
@@ -108,19 +123,22 @@ def merge_window_patches(
             )
         else:
             pass
-        patch = hidden_states[0, image_offsets[index] : image_offsets[index + 1], :]
-        hidden_dim = patch.shape[-1]
         rows = height // merge_h
         columns = width // merge_w
-        windowed = patch.reshape(rows, merge_h, columns, merge_w, hidden_dim).permute(
-            0, 2, 1, 3, 4
-        )
-        flat = windowed.reshape(rows * columns, merge_h * merge_w * hidden_dim)
-        residual = windowed.reshape(rows * columns, merge_h * merge_w, hidden_dim).mean(
-            dim=1
-        )
-        merged.append((flat, residual))
-        new_sizes[index, :2] = torch.tensor(
-            [rows, columns], dtype=new_sizes.dtype, device=new_sizes.device
-        )
+        patch_rows = (torch.arange(rows, device=device) * merge_h)[
+            :, None, None, None
+        ] + kernel_rows[None, None, :, None]
+        patch_cols = (torch.arange(columns, device=device) * merge_w)[
+            None, :, None, None
+        ] + kernel_cols[None, None, None, :]
+        patch_indices = offsets[index] + patch_rows * width + patch_cols
+        index_parts.append(patch_indices.reshape(rows * columns, merge_h * merge_w))
+        row_counts.append(rows * columns)
+        new_grids.append([rows, columns])
+    all_indices = torch.cat(index_parts, dim=0)
+    gathered = hidden_states[0][all_indices]
+    flat_rows = gathered.reshape(-1, merge_h * merge_w * hidden_dim)
+    residual_rows = gathered.mean(dim=1)
+    merged = list(zip(flat_rows.split(row_counts), residual_rows.split(row_counts)))
+    new_sizes = torch.tensor(new_grids, dtype=tgt_sizes.dtype, device=tgt_sizes.device)
     return merged, new_sizes
