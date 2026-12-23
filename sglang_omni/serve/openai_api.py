@@ -1662,6 +1662,11 @@ def register_generate(app: FastAPI) -> None:
                     "set return_logprob=false"
                 ),
             )
+        elif beam_width > 1 and req.sampling_params.stop:
+            raise HTTPException(
+                status_code=400,
+                detail="beam_width > 1 does not support stop strings; use stop_token_ids",
+            )
         elif (
             beam_width > 1
             and req.sampling_params.temperature is not None

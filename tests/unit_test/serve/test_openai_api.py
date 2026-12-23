@@ -924,6 +924,14 @@ def test_chat_rejects_unsupported_beam_options_with_400(
             {
                 "prompt": "hi",
                 "return_logprob": False,
+                "sampling_params": {"beam_width": 2, "stop": ["</s>"]},
+            },
+            "does not support stop strings",
+        ),
+        (
+            {
+                "prompt": "hi",
+                "return_logprob": False,
                 "sampling_params": {"beam_width": 2, "temperature": 0.5},
             },
             "needs temperature 0",
