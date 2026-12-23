@@ -43,6 +43,7 @@ class WaveformLoader(Protocol):
 
 class ReferenceBehavior(Protocol):
     instruction: str
+    instruction_sha256: str
     model: str
     initial_seed: int
 
@@ -188,7 +189,25 @@ def soundfile_load_wav(sr_target: int) -> WaveformLoader:
     return load_wav
 
 
-def load_official_behavior(path: Path, instruction_path: Path) -> ReferenceBehavior:
+def prompt_variant_path(source: Path, variant: str) -> Path:
+    """The instruction file of a behavior prompt variant inside the pinned source.
+
+    legacy is the pinned behavior.txt; any other name selects behavior_<variant>.txt beside it, such as continuation_v2.
+    """
+    instruction_directory = (source / REFERENCE_FILES["instruction"][0]).parent
+    name = "behavior.txt" if variant == "legacy" else f"behavior_{variant}.txt"
+    path = instruction_directory / name
+    if not path.is_file():
+        raise SystemExit(
+            f"ERROR: unknown judge prompt variant {variant!r}; {path} is missing."
+        )
+    else:
+        return path
+
+
+def load_official_behavior(
+    path: Path, instruction_path: Path, model: str = JUDGE_MODEL
+) -> ReferenceBehavior:
     # Note (wenyao): Importing the reference module would initialize an unused OpenAI client.
     source = path.read_text(encoding="utf-8")
     tree = ast.parse(source, filename=str(path))
@@ -254,7 +273,8 @@ def load_official_behavior(path: Path, instruction_path: Path) -> ReferenceBehav
     return types.SimpleNamespace(
         template=template,
         instruction=instruction,
-        model=JUDGE_MODEL,
+        instruction_sha256=file_sha256(instruction_path),
+        model=model,
         initial_seed=1,
         **{node: namespace[node] for node in names},
     )

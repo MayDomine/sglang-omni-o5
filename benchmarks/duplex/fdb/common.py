@@ -74,6 +74,12 @@ class Settings:
     session_timeout_s: str
     v10_session_timeout_s: str
     run_name: str
+    # note (MayDomine): The behavior judge's model, instruction variant and
+    # endpoint. The defaults keep the paper's pinned judge; a run can point them
+    # at a hosted model and a re-validated prompt variant.
+    judge_model: str = GPT_JUDGE_MODEL
+    judge_prompt_variant: str = "legacy"
+    judge_api_url: str | None = None
 
     @property
     def fdb_source(self) -> Path:
@@ -357,6 +363,9 @@ def load_settings(run_name: str) -> Settings:
         session_timeout_s=session_timeout("SESSION_TIMEOUT_S", "90"),
         v10_session_timeout_s=session_timeout("V10_SESSION_TIMEOUT_S", "230"),
         run_name=run_name,
+        judge_model=env_text("FDB_JUDGE_MODEL", GPT_JUDGE_MODEL),
+        judge_prompt_variant=env_text("FDB_JUDGE_PROMPT_VARIANT", "legacy"),
+        judge_api_url=os.environ.get("FDB_JUDGE_API_URL") or None,
     )
 
 

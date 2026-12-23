@@ -10,8 +10,12 @@ from typing import Protocol
 import numpy as np
 import torch
 
-from sglang_omni.models.minicpm_o.components.code2wav import MiniCPMOCode2Wav
+from sglang_omni.models.minicpm_o.components.code2wav import (
+    OUTPUT_SAMPLE_RATE,
+    MiniCPMOCode2Wav,
+)
 from sglang_omni.models.minicpm_o.components.token2wav.vocoder import (
+    SAMPLES_PER_MEL_FRAME,
     SILENCE_TOKEN_ID,
     SpeakerPrompt,
     StreamCaches,
@@ -23,6 +27,14 @@ from sglang_omni.scheduling.speaker_cache import estimate_cache_bytes
 
 SILENCE_PREFIX_LENGTH = 3
 CODEC_CHUNK_SIZE = 25
+# FC turn-start policy measured from the reference O5.5 Token2Wav:
+# 3 pad tokens make the first window full (kDt = 25 + 3), the first chunk gets
+# a 160 ms zero prefix, the first two mel frames are floored, and a 30 ms
+# raised-cosine notch masks the silence-prefix/first-token seam.
+FC_TURN_START_PREFIX_TOKENS = 3
+FC_TURN_START_MEL_FLOOR_FRAMES = 2
+FC_TURN_START_NOTCH_HALF_MS = 30.0
+FC_TURN_START_LEFT_PAD_SAMPLES = 3840
 # note (Junnan Li): A forward holds its streams' flow caches once more in its batch window and once more in the copies taken out of it.
 FORWARD_CACHE_COPIES = 2
 # note (Junnan Li): A graph replays a chunk forward's kernels in one launch, but wider forwards gain little and each graphed stream holds a static attention window.
@@ -69,6 +81,13 @@ class MiniCPMOVocoderSessionState:
         default_factory=lambda: [SILENCE_TOKEN_ID] * SILENCE_PREFIX_LENGTH
     )
     has_pending_turn: bool = False
+    fc_mode: bool = False
+    fc_turn_armed: bool = False
+    fc_mel_floor_frames: int = 0
+    fc_notch_centre: int = 0
+    fc_notch_half: int = 0
+    fc_gate_pos: int = 0
+    fc_first_chunk: bool = True
 
     def held(self) -> ResourceUsage:
         size = estimate_cache_bytes(
@@ -95,7 +114,11 @@ class MiniCPMOVocoderRuntime:
         self.speakers: dict[str, SharedSpeaker] = {}
 
     def open_session(
-        self, session_id: str, *, reference_audio: bytes
+        self,
+        session_id: str,
+        *,
+        reference_audio: bytes,
+        fc_mode: bool = False,
     ) -> MiniCPMOVocoderSessionState:
         if session_id in self.sessions:
             raise ValueError(f"TTS session {session_id!r} is already open")
@@ -119,7 +142,13 @@ class MiniCPMOVocoderRuntime:
             speaker=speaker,
             caches=clone_caches(speaker.base_caches),
             pre_lookahead_tokens=self.token2wav.flow.pre_lookahead_len,
+            fc_mode=fc_mode,
         )
+        if fc_mode:
+            # FC inserts its 3 pad tokens at turn start, not at session open.
+            state.pending_codec_token_ids = []
+        else:
+            pass
         self.speakers[reference_key] = speaker
         speaker.session_ids.append(session_id)
         self.sessions[session_id] = state
@@ -140,6 +169,10 @@ class MiniCPMOVocoderRuntime:
         for request, state in zip(requests, states, strict=True):
             if request.codec_token_ids:
                 state.has_pending_turn = True
+            else:
+                pass
+            if state.fc_mode and not state.fc_turn_armed and state.has_pending_turn:
+                self.arm_fc_turn_start(state)
             else:
                 pass
             if state.has_pending_turn:
@@ -183,6 +216,10 @@ class MiniCPMOVocoderRuntime:
             ]
             for start in range(0, len(round_indices), width):
                 forward_indices = round_indices[start : start + width]
+                fc_kwargs = [
+                    self.fc_chunk_kwargs(states[index], plans[index][round_index][1])
+                    for index in forward_indices
+                ]
                 decoded = self.token2wav.stream_batch(
                     [
                         StreamChunk(
@@ -190,12 +227,22 @@ class MiniCPMOVocoderRuntime:
                             prompt=states[index].speaker.prompt,
                             caches=states[index].caches,
                             is_last_chunk=plans[index][round_index][1],
+                            **directives,
                         )
-                        for index in forward_indices
+                        for index, directives in zip(
+                            forward_indices, fc_kwargs, strict=True
+                        )
                     ]
                 )
-                for index, (pcm, caches) in zip(forward_indices, decoded, strict=True):
+                for index, directives, (pcm, caches) in zip(
+                    forward_indices, fc_kwargs, decoded, strict=True
+                ):
                     states[index].caches = caches
+                    self.advance_fc_turn_state(
+                        states[index],
+                        pcm,
+                        left_pad_samples=directives.get("fc_left_pad_samples", 0),
+                    )
                     round_count = len(plans[index])
                     if round_index == round_count - 1:
                         pcm_chunks[index].append(pcm)
@@ -207,6 +254,63 @@ class MiniCPMOVocoderRuntime:
                     else:
                         pass
 
+    def arm_fc_turn_start(self, state: MiniCPMOVocoderSessionState) -> None:
+        """Match the reference O5.5 FC turn-start policy for one speaking turn."""
+        state.fc_turn_armed = True
+        state.fc_mel_floor_frames = FC_TURN_START_MEL_FLOOR_FRAMES
+        state.fc_notch_centre = 2 * FC_TURN_START_PREFIX_TOKENS * SAMPLES_PER_MEL_FRAME
+        state.fc_notch_half = round(
+            FC_TURN_START_NOTCH_HALF_MS * OUTPUT_SAMPLE_RATE / 1000
+        )
+        state.fc_gate_pos = 0
+        state.fc_first_chunk = True
+        state.pending_codec_token_ids[:0] = [
+            SILENCE_TOKEN_ID
+        ] * FC_TURN_START_PREFIX_TOKENS
+
+    def fc_chunk_kwargs(
+        self, state: MiniCPMOVocoderSessionState, is_last_chunk: bool
+    ) -> dict[str, object]:
+        if not state.fc_turn_armed:
+            return {}
+        else:
+            return {
+                "fc_mel_floor_frames": state.fc_mel_floor_frames,
+                "fc_seam_notch": (
+                    (state.fc_notch_centre, state.fc_notch_half)
+                    if state.fc_notch_half > 0
+                    else None
+                ),
+                "fc_gate_pos": state.fc_gate_pos,
+                "fc_left_pad_samples": (
+                    FC_TURN_START_LEFT_PAD_SAMPLES
+                    if state.fc_first_chunk and not is_last_chunk
+                    else 0
+                ),
+            }
+
+    def advance_fc_turn_state(
+        self,
+        state: MiniCPMOVocoderSessionState,
+        pcm: bytes,
+        *,
+        left_pad_samples: int,
+    ) -> None:
+        if not state.fc_turn_armed:
+            return
+        else:
+            pass
+        if state.fc_mel_floor_frames:
+            state.fc_mel_floor_frames = 0
+        else:
+            pass
+        if pcm:
+            samples = len(pcm) // 2
+            state.fc_first_chunk = False
+            state.fc_gate_pos += max(samples - left_pad_samples, 0)
+        else:
+            pass
+
     def streams_per_forward(self, states: list[MiniCPMOVocoderSessionState]) -> int:
         unheld_bytes = sum(
             self.max_state_bytes_per_session - self.held(session_id).bytes
@@ -215,10 +319,11 @@ class MiniCPMOVocoderRuntime:
         forward_bytes_per_stream = FORWARD_CACHE_COPIES * max(
             estimate_cache_bytes(state.caches) for state in states
         )
+        max_streams = min(CHUNK_GRAPH_MAX_STREAMS, self.max_open_sessions)
         if forward_bytes_per_stream == 0:
-            return len(states)
+            return min(len(states), max_streams)
         else:
-            return max(1, unheld_bytes // forward_bytes_per_stream)
+            return max(1, min(unheld_bytes // forward_bytes_per_stream, max_streams))
 
     def warm_up(self, reference_audio: bytes, *, chunk_graph_max_streams: int) -> None:
         """Capture the flow's chunk graphs for this voice if asked, then decode a stream prefill and an equal-length and a ragged chunk forward of every width a forward can reach."""
@@ -277,6 +382,10 @@ class MiniCPMOVocoderRuntime:
             list(self.synthesize_batch(batch))
         for request in requests:
             self.close_session(request.session_id)
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+        else:
+            pass
 
     def warm_up_vocoder(self) -> None:
         # note (Junnan Li): A forward takes at most every open session and a chunk holds at most one window of tokens, and cuDNN keeps its plans per thread.
@@ -311,7 +420,7 @@ class MiniCPMOVocoderRuntime:
         minimum_flush_tokens = state.pre_lookahead_tokens + 5
         window_tokens = CODEC_CHUNK_SIZE + state.pre_lookahead_tokens
 
-        if force_flush:
+        if force_flush and not state.fc_mode:
             while len(state.pending_codec_token_ids) >= minimum_flush_tokens:
                 window_length = min(window_tokens, len(state.pending_codec_token_ids))
                 plan.append((state.pending_codec_token_ids[:window_length], False))
@@ -333,12 +442,25 @@ class MiniCPMOVocoderRuntime:
 
     def reset_turn_state(self, state: MiniCPMOVocoderSessionState) -> None:
         state.has_pending_turn = False
-        state.pending_codec_token_ids = [SILENCE_TOKEN_ID] * SILENCE_PREFIX_LENGTH
+        state.fc_turn_armed = False
+        state.fc_mel_floor_frames = 0
+        state.fc_notch_centre = 0
+        state.fc_notch_half = 0
+        state.fc_gate_pos = 0
+        state.fc_first_chunk = True
+        if state.fc_mode:
+            state.pending_codec_token_ids = []
+        else:
+            state.pending_codec_token_ids = [SILENCE_TOKEN_ID] * SILENCE_PREFIX_LENGTH
         state.caches = clone_caches(state.speaker.base_caches)
 
 
 __all__ = [
     "CODEC_CHUNK_SIZE",
+    "FC_TURN_START_LEFT_PAD_SAMPLES",
+    "FC_TURN_START_MEL_FLOOR_FRAMES",
+    "FC_TURN_START_NOTCH_HALF_MS",
+    "FC_TURN_START_PREFIX_TOKENS",
     "SILENCE_PREFIX_LENGTH",
     "MiniCPMOVocoderRuntime",
     "MiniCPMOVocoderSessionState",
