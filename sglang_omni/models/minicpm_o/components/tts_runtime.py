@@ -319,10 +319,11 @@ class MiniCPMOVocoderRuntime:
         forward_bytes_per_stream = FORWARD_CACHE_COPIES * max(
             estimate_cache_bytes(state.caches) for state in states
         )
+        max_streams = min(CHUNK_GRAPH_MAX_STREAMS, self.max_open_sessions)
         if forward_bytes_per_stream == 0:
-            return len(states)
+            return min(len(states), max_streams)
         else:
-            return max(1, unheld_bytes // forward_bytes_per_stream)
+            return max(1, min(unheld_bytes // forward_bytes_per_stream, max_streams))
 
     def warm_up(self, reference_audio: bytes, *, chunk_graph_max_streams: int) -> None:
         """Capture the flow's chunk graphs for this voice if asked, then decode a stream prefill and an equal-length and a ragged chunk forward of every width a forward can reach."""
@@ -381,6 +382,7 @@ class MiniCPMOVocoderRuntime:
             list(self.synthesize_batch(batch))
         for request in requests:
             self.close_session(request.session_id)
+        torch.cuda.empty_cache()
 
     def warm_up_vocoder(self) -> None:
         # note (Junnan Li): A forward takes at most every open session and a chunk holds at most one window of tokens, and cuDNN keeps its plans per thread.
