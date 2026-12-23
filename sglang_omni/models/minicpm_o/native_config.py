@@ -220,6 +220,7 @@ class MiniCPMODuplexPipelineConfig(PipelineConfig):
         default=DEFAULT_SPEECH_STATE_BYTES_PER_SESSION, ge=1
     )
     sampling: MiniCPMODuplexSampling = Field(default_factory=MiniCPMODuplexSampling)
+    downsample_mode: Literal["16x", "4x"] = "16x"
     sampling_from_generation_config: bool = False
     "Read the checkpoint's generation_config.json sampling values instead of the class defaults; explicit sampling fields and session updates still win, off keeps the CI-calibrated behaviour."
     vision: MiniCPMODuplexVision = Field(default_factory=MiniCPMODuplexVision)
@@ -264,6 +265,8 @@ class MiniCPMODuplexPipelineConfig(PipelineConfig):
                 )
                 kwargs["gather_window_ms"] = self.speech.gather_window_ms
                 kwargs["stream_decode_chunks"] = self.speech.stream_decode_chunks
+            elif stage_name == "perception":
+                kwargs["downsample_mode"] = self.downsample_mode
             else:
                 pass
             return kwargs

@@ -274,11 +274,12 @@ def test_duplex_yaml_builds_session_stages(
         assert (
             kwargs["server_args_overrides"]["enable_torch_compile"] is compile_enabled
         )
-    for encoder in (
-        native_stages.MiniCPMOAudioEncoder,
-        native_stages.MiniCPMOImageEncoder,
-    ):
-        encoder.assert_called_once_with("unused", device="cpu", dtype="float32")
+    native_stages.MiniCPMOAudioEncoder.assert_called_once_with(
+        "unused", device="cpu", dtype="float32"
+    )
+    native_stages.MiniCPMOImageEncoder.assert_called_once_with(
+        "unused", device="cpu", dtype="float32", downsample_mode="16x"
+    )
     assert (
         native_stages.PerceptionHooks.call_args.kwargs["image_encoder"]
         is native_stages.MiniCPMOImageEncoder.return_value
@@ -940,6 +941,34 @@ def test_duplex_speech_rejects_an_unknown_dtype() -> None:
     """An unsupported vocoder dtype fails at config load before any stage starts."""
     with pytest.raises(ValidationError, match="dtype"):
         MiniCPMODuplexPipelineConfig(model_path="unused", speech={"dtype": "float8"})
+
+
+def test_duplex_perception_downsample_mode_reaches_all_perception_layers(
+    tmp_path: Path, stub_stage_models: None
+) -> None:
+    reference_path = tmp_path / "reference.wav"
+    reference_path.write_bytes(b"reference")
+    config = MiniCPMODuplexPipelineConfig(
+        model_path="unused",
+        reference_audio=str(reference_path),
+        downsample_mode="4x",
+    )
+    assert config.stage_factory_kwargs("perception")["downsample_mode"] == "4x"
+    native_stages.create_perception_scheduler(
+        config.model_path,
+        device="cpu",
+        dtype="float32",
+        **config.stage_factory_kwargs("perception"),
+    )
+    assert (
+        native_stages.MiniCPMOImageEncoder.call_args.kwargs["downsample_mode"] == "4x"
+    )
+    assert native_stages.PerceptionHooks.call_args.kwargs["downsample_mode"] == "4x"
+
+
+def test_duplex_rejects_an_unknown_downsample_mode() -> None:
+    with pytest.raises(ValidationError, match="downsample_mode"):
+        MiniCPMODuplexPipelineConfig(model_path="unused", downsample_mode="8x")
 
 
 @pytest.mark.parametrize("max_graph_streams", [0, 5])

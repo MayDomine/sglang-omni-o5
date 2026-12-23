@@ -110,6 +110,7 @@ class PerceptionHooks(BatchedSessionHooks):
         image_encoder: MiniCPMOImageEncoder,
         mel_filter_bank: LogMelFilterBank,
         reference_cache_capacity: int,
+        downsample_mode: Literal["16x", "4x"] = "16x",
     ) -> None:
         self.tokenizer = tokenizer
         self.processor = processor
@@ -118,6 +119,7 @@ class PerceptionHooks(BatchedSessionHooks):
         self.image_encoder = image_encoder
         self.mel_filter_bank = mel_filter_bank
         self.reference_cache_capacity = reference_cache_capacity
+        self.downsample_mode = downsample_mode
         self.reference_embeds_cache: OrderedDict[str, torch.Tensor] = OrderedDict()
         self.reference_cache_lock: threading.Lock = threading.Lock()
         self.states: dict[SessionIdentity, MiniCPMOPerceptionState] = {}
@@ -187,6 +189,7 @@ class PerceptionHooks(BatchedSessionHooks):
                 request.params.get("post_audio_instructions") or "" if fc_mode else None
             ),
             fc_mode=fc_mode,
+            downsample_mode=self.downsample_mode,
         )
 
     def append_batch(self, appends: list[SessionAppend]) -> list[StagePayload]:
@@ -289,6 +292,7 @@ class PerceptionHooks(BatchedSessionHooks):
                     max_slice_nums=1,
                     stack_frames=1,
                     mel_filter_bank=self.mel_filter_bank,
+                    downsample_mode=self.downsample_mode,
                 )
                 for _ in range(batch_size)
             ]
@@ -536,12 +540,21 @@ def create_perception_scheduler(
     reference_audio: str | None = None,
     max_open_sessions: int = DEFAULT_MAX_SESSIONS,
     batch_sessions: bool,
+    downsample_mode: Literal["16x", "4x"] = "16x",
 ) -> SessionScheduler:
+    if downsample_mode not in ("16x", "4x"):
+        raise ValueError(
+            f"downsample_mode must be '16x' or '4x', got {downsample_mode!r}"
+        )
+    else:
+        pass
     register_minicpm_o_hf_config()
     device = str(resolve_concrete_device(device, gpu_id))
     tokenizer = AutoTokenizer.from_pretrained(model_path, trust_remote_code=True)
     encoder = MiniCPMOAudioEncoder(model_path, device=device, dtype=dtype)
-    image_encoder = MiniCPMOImageEncoder(model_path, device=device, dtype=dtype)
+    image_encoder = MiniCPMOImageEncoder(
+        model_path, device=device, dtype=dtype, downsample_mode=downsample_mode
+    )
     processor = AutoProcessor.from_pretrained(model_path, trust_remote_code=True)
     hooks = PerceptionHooks(
         tokenizer,
@@ -556,6 +569,7 @@ def create_perception_scheduler(
             processor.audio_processor
         ),
         reference_cache_capacity=max_open_sessions,
+        downsample_mode=downsample_mode,
     )
     # note (Junnan Li): The scheduler hands one call every ready session, so batches go up to the session limit.
     hooks.warm_up(max_open_sessions)

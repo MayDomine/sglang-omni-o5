@@ -56,7 +56,10 @@ def frame_colors(frames: list[Image.Image]) -> list[tuple[int, int, int]]:
 
 
 def one_tile_features(
-    images: list[Image.Image], max_slice_nums: int
+    images: list[Image.Image],
+    max_slice_nums: int,
+    *,
+    downsample_mode: str = "16x",
 ) -> ImageFeatureBatch:
     return {
         "pixel_values": [[torch.zeros((3, 2, 3))]],
@@ -456,7 +459,10 @@ def test_unprocessable_image_is_dropped_and_the_batch_goes_on(
     kept: list[Image.Image] = []
 
     def reject_blue(
-        images: list[Image.Image], max_slice_nums: int
+        images: list[Image.Image],
+        max_slice_nums: int,
+        *,
+        downsample_mode: str = "16x",
     ) -> ImageFeatureBatch:
         [image] = images
         if BLUE in [color for _, color in image.getcolors()]:

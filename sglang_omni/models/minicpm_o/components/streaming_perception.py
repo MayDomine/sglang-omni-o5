@@ -70,7 +70,11 @@ class StreamingAudioProcessor(Protocol):
     """The checkpoint processor surface shared by all sessions."""
 
     def process_image(
-        self, images: list[Image.Image], *, max_slice_nums: int
+        self,
+        images: list[Image.Image],
+        *,
+        max_slice_nums: int,
+        downsample_mode: str = "16x",
     ) -> ImageFeatureBatch:
         pass
 
@@ -201,6 +205,7 @@ class MiniCPMOPerceptionState:
     stack_frames: int
     image_encoder: ImageEncoder
     mel_filter_bank: LogMelFilterBank
+    downsample_mode: Literal["16x", "4x"] = "16x"
     audio_buffer: np.ndarray = field(
         default_factory=lambda: np.zeros(0, dtype=np.float32)
     )
@@ -230,6 +235,12 @@ class MiniCPMOPerceptionState:
     fc_mode: bool = False
 
     def __post_init__(self) -> None:
+        if self.downsample_mode not in ("16x", "4x"):
+            raise ValueError(
+                f"downsample_mode must be '16x' or '4x', got {self.downsample_mode!r}"
+            )
+        else:
+            pass
         self.unit_token_id = self.tokenizer.convert_tokens_to_ids("<unit>")
         self.image_marker_ids = {
             marker: self.tokenizer.convert_tokens_to_ids(marker)
@@ -274,6 +285,7 @@ class MiniCPMOPerceptionState:
         mel_filter_bank: LogMelFilterBank,
         post_audio_prompt: str | None = None,
         fc_mode: bool = False,
+        downsample_mode: Literal["16x", "4x"] = "16x",
     ) -> MiniCPMOPerceptionState:
         state = cls(
             tokenizer=tokenizer,
@@ -284,6 +296,7 @@ class MiniCPMOPerceptionState:
             stack_frames=stack_frames,
             mel_filter_bank=mel_filter_bank,
             fc_mode=fc_mode,
+            downsample_mode=downsample_mode,
         )
         if post_audio_prompt is None:
             prompt_ids = list(
@@ -450,7 +463,9 @@ class MiniCPMOPerceptionState:
         self, image: Image.Image, max_slice_nums: int
     ) -> PreparedImageFeatures:
         processed_image = self.processor.process_image(
-            [image], max_slice_nums=max_slice_nums
+            [image],
+            max_slice_nums=max_slice_nums,
+            downsample_mode=self.downsample_mode,
         )
         pixel_values = processed_image["pixel_values"][0]
         # note (MayDomine): the checkpoint's processor reports each slice's visual-token count.

@@ -4,6 +4,7 @@
 import copy
 import wave
 from collections.abc import Callable
+from dataclasses import replace
 from io import BytesIO
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -187,7 +188,10 @@ def test_prepare_images_and_batch_encoder_preserve_frame_order(
     for process_image_call in state.processor.process_image.call_args_list:
         assert len(process_image_call.args) == 1
         assert len(process_image_call.args[0]) == 1
-        assert process_image_call.kwargs == {"max_slice_nums": 4}
+        assert process_image_call.kwargs == {
+            "max_slice_nums": 4,
+            "downsample_mode": "16x",
+        }
     state.image_encoder.assert_called_once()
     encoder_call = state.image_encoder.call_args
     assert encoder_call is not None
@@ -240,6 +244,33 @@ def test_prepare_image_uses_processor_visual_token_counts(
         5,
         *[0] * 10,
     ]
+
+
+def test_state_prepare_image_passes_the_configured_downsample_mode(
+    state: MiniCPMOPerceptionState,
+) -> None:
+    state = replace(state, downsample_mode="4x")
+    state.processor.process_image.side_effect = [
+        {
+            "pixel_values": [[torch.zeros((3, 2, 3)), torch.zeros((3, 2, 6))]],
+            "tgt_sizes": [torch.tensor([[1, 1], [1, 2]], dtype=torch.int32)],
+            "source_image_visual_tokens": [[256]],
+            "patch_visual_tokens": [[256]],
+        }
+    ]
+    prepared = state.prepare_image(decode_frame(encoded_image("PNG")), 1)
+    assert state.processor.process_image.call_args.kwargs == {
+        "max_slice_nums": 1,
+        "downsample_mode": "4x",
+    }
+    assert prepared.slice_tokens == (256, 256)
+
+
+def test_state_rejects_an_unknown_downsample_mode(
+    state: MiniCPMOPerceptionState,
+) -> None:
+    with pytest.raises(ValueError, match="downsample_mode"):
+        replace(state, downsample_mode="8x")
 
 
 def test_slot_protocol_wraps_image_audio_and_decision() -> None:
