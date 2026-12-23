@@ -7,14 +7,17 @@ import json
 from collections.abc import Mapping
 from pathlib import Path
 
+from sglang_omni.models.minicpm_o.native_config import (
+    MiniCPMODuplexPipelineConfig,
+    MiniCPMODuplexSampling,
+)
+
 GENERATION_CONFIG_FILE = "generation_config.json"
 
 # Checkpoint fields that the duplex sampler schema uses under the same name.
 SAMPLING_FIELDS = ("temperature", "top_k", "top_p")
 
-# Assumed values. The MiniCPM-o 5.5 checkpoints declare none of these, so they keep
-# the 4.5 sampler defaults from MiniCPMODuplexSampling. A unit test pins them to
-# that schema, so a change there fails here instead of drifting silently.
+# Assumed values the MiniCPM-o 5.5 checkpoints leave undeclared, pinned to the 4.5 sampler schema by a unit test.
 ASSUMED_DUPLEX_SAMPLING = {
     "talker_temperature": 0.8,
     "talker_repetition_penalty": 1.05,
@@ -24,39 +27,40 @@ ASSUMED_DUPLEX_SAMPLING = {
 }
 
 
-def read_generation_config(model_path: str | Path) -> dict:
+def read_generation_config(model_path: str | Path) -> dict[str, object]:
     """Return the checkpoint generation config, or an empty dict when it has none."""
     path = Path(model_path) / GENERATION_CONFIG_FILE
     if not path.is_file():
         return {}
+    else:
+        pass
     return json.loads(path.read_text())
 
 
-def sampling_overrides(generation_config: Mapping[str, object]) -> dict:
+def sampling_overrides(
+    generation_config: Mapping[str, object],
+) -> dict[str, object]:
     """Return the sampler values the checkpoint declares, named as the duplex schema."""
     overrides: dict[str, object] = {}
     if "do_sample" in generation_config:
         overrides["greedy"] = not bool(generation_config["do_sample"])
+    else:
+        pass
     for name in SAMPLING_FIELDS:
         value = generation_config.get(name)
         if value is not None:
             overrides[name] = value
+        else:
+            pass
     return overrides
 
 
-def duplex_sampling_defaults(config: object) -> dict[str, object]:
-    """The duplex sampler defaults a session inherits.
-
-    The class defaults apply unless ``sampling_from_generation_config`` asks for
-    the checkpoint's own ``generation_config.json`` values, which then replace
-    them. Fields the deployment config sets explicitly win over both, and a
-    session's ``session.update`` sampling still wins over this result. The flag is
-    off by default so the served behaviour stays the one the CI calibrates.
-    """
-    from .native_config import MiniCPMODuplexSampling
-
+def duplex_sampling_defaults(
+    config: MiniCPMODuplexPipelineConfig,
+) -> dict[str, object]:
+    """Return the duplex sampler defaults a session inherits, reading the checkpoint config when enabled."""
     values: dict[str, object] = MiniCPMODuplexSampling().model_dump()
-    if getattr(config, "sampling_from_generation_config", False):
+    if config.sampling_from_generation_config:
         values.update(sampling_overrides(read_generation_config(config.model_path)))
     else:
         pass

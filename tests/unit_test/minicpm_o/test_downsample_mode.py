@@ -9,9 +9,14 @@ from pathlib import Path
 import pytest
 import torch
 
+from sglang_omni.models.minicpm_o.components.canvas_vision import (
+    CanvasPatchMerger,
+    DownsampleMLP,
+)
 from sglang_omni.models.minicpm_o.components.image_encoder import (
     MiniCPMOImageEncoder,
     canvas_merge_grid,
+    canvas_merge_kernel,
 )
 from sglang_omni.models.minicpm_o.components.image_processing import token_divisor_for
 from sglang_omni.models.minicpm_o.config import (
@@ -47,6 +52,27 @@ def test_canvas_merge_grid_selects_the_tower_output() -> None:
         canvas_merge_grid("8x", sizes)
 
 
+def test_window_merge_factors_follow_the_configured_kernel() -> None:
+    sizes = torch.tensor([[36, 24]], dtype=torch.int32)
+    torch.testing.assert_close(
+        canvas_merge_grid("16x", sizes, (3, 3)),
+        torch.tensor([[12, 8]], dtype=torch.int32),
+    )
+    assert DownsampleMLP(4, 2, (3, 3)).linear_1.in_features == 36
+    assert CanvasPatchMerger(4, 2, (4, 2)).mlp[0].linear_1.in_features == 32
+
+
+def test_canvas_path_rejects_a_non_two_by_two_window_kernel() -> None:
+    from types import SimpleNamespace
+
+    assert canvas_merge_kernel(SimpleNamespace(window_kernel_size=[2, 2])) == (2, 2)
+    assert canvas_merge_kernel(SimpleNamespace()) == (2, 2)
+    with pytest.raises(ValueError, match="2x2 window merge only"):
+        canvas_merge_kernel(SimpleNamespace(window_kernel_size=[3, 3]))
+    with pytest.raises(ValueError, match="pair of positive integers"):
+        canvas_merge_kernel(SimpleNamespace(window_kernel_size=[2]))
+
+
 def test_unknown_mode_is_rejected_by_the_divisor() -> None:
     with pytest.raises(ValueError, match="downsample_mode"):
         token_divisor_for("8x")
@@ -71,7 +97,7 @@ def test_pipeline_config_defaults_to_16x_and_reaches_both_stages() -> None:
         MiniCPMOPipelineConfig(model_path="checkpoint", downsample_mode="8x")
 
 
-def _encoder_for_branch_test(mode: str) -> tuple[MiniCPMOImageEncoder, torch.Tensor]:
+def encoder_for_branch_test(mode: str) -> tuple[MiniCPMOImageEncoder, torch.Tensor]:
     encoder = object.__new__(MiniCPMOImageEncoder)
     torch.nn.Module.__init__(encoder)
     encoder.device = torch.device("cpu")
@@ -120,7 +146,7 @@ def test_encoder_skips_the_tower_merge_only_for_4x(monkeypatch) -> None:
 
     tokens = {}
     for mode in ("4x", "16x"):
-        encoder, tgt_sizes = _encoder_for_branch_test(mode)
+        encoder, tgt_sizes = encoder_for_branch_test(mode)
         embeds = encoder.run_canvas_vpm(
             torch.zeros(1, GRID * GRID, 3),
             torch.ones(1, 1, GRID * GRID, dtype=torch.bool),
@@ -134,7 +160,7 @@ def test_encoder_skips_the_tower_merge_only_for_4x(monkeypatch) -> None:
     assert tokens == {"4x": GRID * GRID // 4, "16x": GRID * GRID // 16}
 
 
-def _checkpoint_dir() -> Path | None:
+def checkpoint_dir() -> Path | None:
     value = os.environ.get("MINICPMO_CHECKPOINT")
     if value and (Path(value) / "config.json").is_file():
         return Path(value)
@@ -144,7 +170,7 @@ def _checkpoint_dir() -> Path | None:
 @pytest.mark.accelerator
 def test_real_checkpoint_placeholders_match_encoder_tokens() -> None:
     """Checkpoint-gated: the processor and encoder agree on both modes."""
-    checkpoint = _checkpoint_dir()
+    checkpoint = checkpoint_dir()
     if checkpoint is None or not torch.cuda.is_available():
         pytest.skip("requires MINICPMO_CHECKPOINT and CUDA")
 

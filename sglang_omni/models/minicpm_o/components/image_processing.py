@@ -353,10 +353,7 @@ class CUDAImageProcessor:
         return_tensors: str = "pt",
         downsample_mode: str | None = None,
     ) -> ImageFeatures:
-        """Pack slices; do_pad and downsample_mode are retained for the checkpoint
-        processor contract. The checkpoint processor expands one image sentinel
-        into ``patches / divisor`` tokens, so the per-image grid and visual-token
-        counts travel with the packed slices."""
+        """Pack slices; do_pad and downsample_mode are retained for the checkpoint processor contract. The checkpoint processor expands one image sentinel into patches / divisor tokens, so the per-image grid and visual-token counts travel with the packed slices."""
         geometry = self.geometry
         slice_limit = processor_slice_limit(geometry, max_slice_nums, return_tensors)
         mode = downsample_mode or getattr(geometry, "downsample_mode", "16x")

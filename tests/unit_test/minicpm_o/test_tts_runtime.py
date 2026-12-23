@@ -386,6 +386,49 @@ def test_fc_turn_start_waits_for_a_full_first_window() -> None:
     assert token2wav.chunks[0].fc_left_pad_samples == FC_TURN_START_LEFT_PAD_SAMPLES
 
 
+def test_fc_turn_start_arms_when_the_first_unit_emits_no_codec_tokens() -> None:
+    runtime, token2wav = fc_runtime()
+
+    list(
+        runtime.synthesize_batch(
+            [
+                SynthesisRequest(
+                    session_id="fc",
+                    codec_token_ids=[],
+                    is_turn_start=True,
+                    end_of_turn=False,
+                )
+            ]
+        )
+    )
+    assert runtime.sessions["fc"].fc_turn_armed is False
+    assert token2wav.chunks == []
+
+    list(
+        runtime.synthesize_batch(
+            [
+                SynthesisRequest(
+                    session_id="fc",
+                    codec_token_ids=list(range(1, 26)),
+                    is_turn_start=False,
+                    end_of_turn=False,
+                )
+            ]
+        )
+    )
+    first = token2wav.chunks[0]
+    assert (
+        first.token_ids[:FC_TURN_START_PREFIX_TOKENS]
+        == [SILENCE_TOKEN_ID] * FC_TURN_START_PREFIX_TOKENS
+    )
+    assert first.fc_mel_floor_frames == FC_TURN_START_MEL_FLOOR_FRAMES
+    assert first.fc_seam_notch == (
+        2 * FC_TURN_START_PREFIX_TOKENS * SAMPLES_PER_MEL_FRAME,
+        round(FC_TURN_START_NOTCH_HALF_MS * 24.0),
+    )
+    assert first.fc_left_pad_samples == FC_TURN_START_LEFT_PAD_SAMPLES
+
+
 def test_fc_mel_floor_replaces_leading_frames_with_channel_minimum() -> None:
     mel = torch.tensor([[[0.0, 5.0, 2.0, 1.0], [9.0, 3.0, 7.0, 4.0]]])
     floored = apply_fc_mel_floor(mel, 2)

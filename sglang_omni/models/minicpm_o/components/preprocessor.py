@@ -90,7 +90,7 @@ def is_chinese(text: str) -> bool:
 def processor_overrides_from_metadata(
     metadata: Mapping[str, object], *, downsample_mode: str
 ) -> dict[str, object]:
-    """Validate per-request vLLM-style ``mm_processor_kwargs`` overrides."""
+    """Validate per-request vLLM-style mm_processor_kwargs overrides."""
     raw_kwargs = metadata.get("mm_processor_kwargs")
     if raw_kwargs is None:
         return {}

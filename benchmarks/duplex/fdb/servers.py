@@ -16,6 +16,8 @@ from dataclasses import dataclass
 from importlib.metadata import version
 from pathlib import Path
 
+import yaml
+
 from benchmarks.benchmarker.utils import start_server_from_cmd, stop_server
 from benchmarks.duplex.fdb.common import (
     JUDGE_MODEL_ID,
@@ -81,8 +83,6 @@ def resolved_launch_config(settings: Settings) -> Path | None:
         return launch_config
     else:
         pass
-    import yaml
-
     data = yaml.safe_load(launch_config.read_text()) or {}
     data["max_sessions"] = int(max_sessions)
     target = (

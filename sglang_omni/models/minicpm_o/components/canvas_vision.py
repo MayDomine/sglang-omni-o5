@@ -16,10 +16,13 @@ from sglang.srt.layers.attention.vision import (
     VisionAttention,
     prepare_vision_attention_metadata,
 )
+from transformers import PretrainedConfig
 
 from sglang_omni.models.minicpm_o.components.vision_insert_merger import (
+    WINDOW_KERNEL,
     image_patch_offsets,
     merge_window_patches,
+    normalize_window_kernel,
     window_attention_layout,
 )
 
@@ -30,12 +33,13 @@ INSERT_LAYER_ID = 6
 class WindowMergeBlock(nn.Module):
     """Window attention plus a window-sized merge, replacing one tower layer."""
 
-    def __init__(self, config: object) -> None:
+    def __init__(self, config: PretrainedConfig) -> None:
         super().__init__()
         embed_dim = config.hidden_size
         self.embed_dim = embed_dim
-        window_kernel = getattr(config, "window_kernel_size", None) or (2, 2)
-        self.merge_kernel = (int(window_kernel[0]), int(window_kernel[1]))
+        self.merge_kernel = normalize_window_kernel(
+            getattr(config, "window_kernel_size", None)
+        )
         self.self_attn = VisionAttention(
             embed_dim=embed_dim,
             num_heads=config.num_attention_heads,
@@ -136,11 +140,17 @@ def run_tower_with_insert(
 
 
 class DownsampleMLP(nn.Module):
-    """One 2x2 merge step: normalize the flattened window, then project it."""
+    """One merge step: normalize the flattened window, then project it."""
 
-    def __init__(self, hidden_size: int, output_size: int) -> None:
+    def __init__(
+        self,
+        hidden_size: int,
+        output_size: int,
+        merge_kernel: tuple[int, int] = WINDOW_KERNEL,
+    ) -> None:
         super().__init__()
-        merged_dim = hidden_size * 4
+        kernel_h, kernel_w = normalize_window_kernel(merge_kernel)
+        merged_dim = hidden_size * kernel_h * kernel_w
         self.pre_norm = nn.LayerNorm(merged_dim, eps=1e-6)
         self.linear_1 = nn.Linear(merged_dim, merged_dim)
         self.linear_2 = nn.Linear(merged_dim, output_size)
@@ -157,9 +167,16 @@ class CanvasPatchMerger(nn.Module):
     loader maps the old mlp.0/mlp.2 names onto them.
     """
 
-    def __init__(self, hidden_size: int, llm_embed_dim: int) -> None:
+    def __init__(
+        self,
+        hidden_size: int,
+        llm_embed_dim: int,
+        merge_kernel: tuple[int, int] = WINDOW_KERNEL,
+    ) -> None:
         super().__init__()
-        self.mlp = nn.ModuleList([DownsampleMLP(hidden_size, llm_embed_dim)])
+        self.mlp = nn.ModuleList(
+            [DownsampleMLP(hidden_size, llm_embed_dim, merge_kernel)]
+        )
 
     def forward(self, rows: list[tuple[torch.Tensor, torch.Tensor]]) -> torch.Tensor:
         step = self.mlp[0]

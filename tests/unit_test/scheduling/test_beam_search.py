@@ -1344,3 +1344,179 @@ def test_aborting_a_group_frees_its_member_rows_before_the_leader_releases(
     assert sorted(freed_slots) == decode_slots.flatten().tolist()
     assert leader.kv.kv_allocated_len == group.prompt_len == 10
     assert group.retired and not coordinator.has_live_groups
+
+
+class FakeHybridStorage:
+    """Minimal KV storage surface used by the hybrid beam state-slot hooks."""
+
+    def __init__(self, state_slot_batches: list[torch.Tensor | None]) -> None:
+        self.state_slot_batches = list(state_slot_batches)
+        self.requests = SimpleNamespace(
+            req_to_token=torch.zeros(8, 16, dtype=torch.int32)
+        )
+        self.released_rows: list[int] = []
+        self.freed_state_slots: list[list[int]] = []
+        self.copied_states: list[tuple[torch.Tensor, torch.Tensor]] = []
+
+    def take_state_slots(self, sub_pool: str, count: int) -> torch.Tensor | None:
+        del sub_pool
+        batch = self.state_slot_batches.pop(0)
+        assert batch is None or batch.numel() == count
+        return batch
+
+    def free_state_slots(self, sub_pool: str, slots: torch.Tensor) -> None:
+        del sub_pool
+        self.freed_state_slots.append(slots.tolist())
+
+    def copy_state(self, sub_pool: str, src: torch.Tensor, dst: torch.Tensor) -> None:
+        del sub_pool
+        self.copied_states.append((src, dst))
+
+    def release_rows(self, rows: list[int]) -> None:
+        self.released_rows.extend(rows)
+
+
+def hybrid_spawn_setup(
+    monkeypatch: pytest.MonkeyPatch, storage: FakeHybridStorage
+) -> tuple[OmniBeamCoordinator, SimpleNamespace, SimpleNamespace]:
+    import sglang.srt.beam_search.coordinator as upstream_coordinator
+    from sglang.srt.beam_search.coordinator import BeamCoordinator
+
+    def fake_super_spawn(self, group, leader) -> None:
+        del self, leader
+        group.member_rows = torch.tensor([5, 6])
+        group.member_rows_cpu = torch.tensor([5, 6])
+        group.all_rows = torch.tensor([0, 5, 6])
+
+    monkeypatch.setattr(BeamCoordinator, "_spawn_member_rows", fake_super_spawn)
+    monkeypatch.setattr(
+        upstream_coordinator, "kv_storage_of", lambda pool, allocator: storage
+    )
+    coordinator = make_coordinator()
+    coordinator.req_to_token_pool = SimpleNamespace(
+        size=8,
+        device=torch.device("cpu"),
+        holds_state_slots=True,
+        state_sub_pool="mamba",
+        req_to_token=torch.zeros(8, 16, dtype=torch.int32),
+        req_index_to_mamba_index_mapping=torch.zeros(8, dtype=torch.int32),
+    )
+    leader = make_leader()
+    coordinator.attach_group(
+        leader, BeamSearchSettings(beam_width=3, diversity_rate=0.0, logit_rules=None)
+    )
+    leader.kv = ReqKvInfo(
+        req_pool_idx=0,
+        kv_committed_len=leader.beam_group.prompt_len,
+        kv_allocated_len=leader.beam_group.prompt_len,
+    )
+    return coordinator, leader, leader.beam_group
+
+
+def test_hybrid_beam_spawn_frees_member_state_slots_when_scratch_runs_out(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    storage = FakeHybridStorage([torch.tensor([10, 11]), None])
+    coordinator, leader, group = hybrid_spawn_setup(monkeypatch, storage)
+
+    with pytest.raises(RuntimeError, match="recurrent state slots"):
+        coordinator._spawn_member_rows(  # noqa: leading-underscore  # SGLang BeamCoordinator hook
+            group, leader
+        )
+
+    assert storage.freed_state_slots == [[10, 11]]
+    assert storage.released_rows == [5, 6]
+    assert group.member_rows is None and group.owned_state_slots is None
+
+
+def test_hybrid_beam_spawn_frees_member_rows_when_no_state_slot_is_free(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    storage = FakeHybridStorage([None])
+    coordinator, leader, group = hybrid_spawn_setup(monkeypatch, storage)
+
+    with pytest.raises(RuntimeError, match="recurrent state slots"):
+        coordinator._spawn_member_rows(  # noqa: leading-underscore  # SGLang BeamCoordinator hook
+            group, leader
+        )
+
+    assert storage.freed_state_slots == []
+    assert storage.state_slot_batches == []
+    assert storage.released_rows == [5, 6]
+    assert group.member_rows is None
+
+
+def test_hybrid_beam_spawn_exhaustion_aborts_the_leader_cleanly(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from sglang.srt.managers.schedule_batch import FINISH_ABORT
+
+    coordinator = make_coordinator()
+    leader = make_leader()
+    coordinator.attach_group(
+        leader, BeamSearchSettings(beam_width=3, diversity_rate=0.0, logit_rules=None)
+    )
+    group = leader.beam_group
+
+    def select_step(self, group, logits, tick):
+        del self, group, logits, tick
+        return torch.zeros(1, dtype=torch.long), None
+
+    def exhausted_spawn(self, group, leader):
+        del self, group, leader
+        raise beam_search.BeamStateSlotsExhausted(
+            "no recurrent state slots"
+        )  # noqa: leading-underscore
+
+    monkeypatch.setattr(OmniBeamCoordinator, "select_group_step", select_step)
+    monkeypatch.setattr(OmniBeamCoordinator, "_spawn_member_rows", exhausted_spawn)
+    logits_output = SimpleNamespace(
+        beam=SimpleNamespace(leader_logits=torch.zeros(1, 16))
+    )
+
+    coordinator.select_leader_prefill(leader, 0, logits_output, tick=0)
+
+    assert isinstance(leader.to_finish, FINISH_ABORT)
+    assert "no recurrent state slots" in leader.to_finish.message
+    assert group.all_rows is None
+
+
+def test_hybrid_beam_free_keeps_the_leader_state_index_a_device_tensor(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import sglang.srt.beam_search.coordinator as upstream_coordinator
+
+    storage = FakeHybridStorage([])
+    monkeypatch.setattr(
+        upstream_coordinator, "kv_storage_of", lambda pool, allocator: storage
+    )
+    coordinator = make_coordinator()
+    coordinator.req_to_token_pool = SimpleNamespace(
+        size=8,
+        device=torch.device("cpu"),
+        req_to_token=torch.zeros(8, 16, dtype=torch.int32),
+    )
+    leader = make_leader()
+    coordinator.attach_group(
+        leader, BeamSearchSettings(beam_width=3, diversity_rate=0.0, logit_rules=None)
+    )
+    group = leader.beam_group
+    leader.kv = ReqKvInfo(req_pool_idx=0, kv_committed_len=10, kv_allocated_len=10)
+    group.state_sub_pool = "mamba"
+    group.owned_state_slots = torch.tensor([4, 5, 6, 7, 8, 9])
+    group.active_state_slots = torch.tensor([9, 5, 6])
+    group.scratch_state_slots = torch.tensor([7, 8, 4])
+
+    coordinator._free_member_rows(
+        group
+    )  # noqa: leading-underscore  # SGLang BeamCoordinator hook
+
+    assert storage.freed_state_slots == [[4, 5, 6, 7, 8]]
+    assert isinstance(leader.kv.mamba_pool_idx, torch.Tensor)
+    assert leader.kv.mamba_pool_idx.ndim == 0
+    assert int(leader.kv.mamba_pool_idx.item()) == 9
+    # SGLang releases a request's state slot through .unsqueeze(0).
+    assert leader.kv.mamba_pool_idx.unsqueeze(0).tolist() == [9]
+    assert group.owned_state_slots is None
+    assert group.active_state_slots is None
+    assert group.scratch_state_slots is None

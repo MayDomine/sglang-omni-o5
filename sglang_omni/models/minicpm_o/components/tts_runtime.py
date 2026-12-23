@@ -171,12 +171,7 @@ class MiniCPMOVocoderRuntime:
                 state.has_pending_turn = True
             else:
                 pass
-            if (
-                state.fc_mode
-                and request.is_turn_start
-                and not state.fc_turn_armed
-                and state.has_pending_turn
-            ):
+            if state.fc_mode and not state.fc_turn_armed and state.has_pending_turn:
                 self.arm_fc_turn_start(state)
             else:
                 pass

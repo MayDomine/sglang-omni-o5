@@ -18,14 +18,18 @@ from sglang.srt.beam_search.beam_group import (
     CompletedBeam,
 )
 from sglang.srt.beam_search.coordinator import BeamCoordinator
-from sglang.srt.beam_search.fork import MEMBER_LENGTH_MARGIN, StagedOrphans
+from sglang.srt.beam_search.fork import (
+    MEMBER_LENGTH_MARGIN,
+    StagedOrphans,
+    free_member_rows,
+)
 from sglang.srt.beam_search.history import BeamNode
 from sglang.srt.beam_search.joint_select import FinalSelect, SelectResult
 from sglang.srt.beam_search.logits_capture import BeamLogitsCapture
 from sglang.srt.layers.dp_attention import is_dp_attention_enabled
 from sglang.srt.layers.logits_processor import LogitsProcessorOutput
 from sglang.srt.managers import schedule_batch as schedule_batch_module
-from sglang.srt.managers.schedule_batch import Req, ScheduleBatch
+from sglang.srt.managers.schedule_batch import FINISH_ABORT, Req, ScheduleBatch
 from sglang.srt.model_executor.forward_batch_info import ForwardBatch
 from sglang.srt.runtime_context import get_memory, get_parallel, get_schedule
 from sglang.srt.sampling.sampling_params import SamplingParams
@@ -66,6 +70,10 @@ class OmniFinalSelect(FinalSelect):
     """Top beam_width candidates of a length-terminated step, with single-step log-probs."""
 
     token_logprobs: torch.Tensor
+
+
+class BeamStateSlotsExhausted(RuntimeError):
+    """A beam spawn found fewer recurrent state slots than it needs."""
 
 
 class OmniBeamNode(BeamNode):
@@ -767,9 +775,16 @@ class OmniBeamCoordinator(BeamCoordinator):
                 [req.kv.req_pool_idx], next_token_ids[:1]
             )
         else:
-            self._spawn_member_rows(  # noqa: leading-underscore  # SGLang BeamCoordinator helper
-                group, req
-            )
+            try:
+                self._spawn_member_rows(  # noqa: leading-underscore  # SGLang BeamCoordinator helper
+                    group, req
+                )
+            except BeamStateSlotsExhausted as exc:
+                # note (MayDomine): A concurrent request took the state slots admission counted as free; abort in commit_prefill instead of spawning a half-built group.
+                req.to_finish = FINISH_ABORT(str(exc))
+                return
+            else:
+                pass
             req.output_ids.append(0)
             self._stash_next_tokens(  # noqa: leading-underscore  # SGLang BeamCoordinator helper
                 group.all_rows, next_token_ids
@@ -827,11 +842,26 @@ class OmniBeamCoordinator(BeamCoordinator):
         sub_pool = self.req_to_token_pool.state_sub_pool
         member_count = group.member_rows.numel()
         member_state_slots = storage.take_state_slots(sub_pool, member_count)
-        scratch_state_slots = storage.take_state_slots(sub_pool, group.beam_width)
-        assert member_state_slots is not None and scratch_state_slots is not None, (
-            "beam member spawn needs recurrent state slots; raise "
-            "--max-mamba-cache-size or lower --max-running-requests"
+        scratch_state_slots = (
+            storage.take_state_slots(sub_pool, group.beam_width)
+            if member_state_slots is not None
+            else None
         )
+        if member_state_slots is None or scratch_state_slots is None:
+            if member_state_slots is not None:
+                storage.free_state_slots(  # noqa: leading-underscore
+                    sub_pool, member_state_slots
+                )
+            else:
+                pass
+            free_member_rows(group, storage)
+            raise BeamStateSlotsExhausted(
+                "beam member spawn needs recurrent state slots for members and "
+                f"scratch work but found too few free; raise "
+                "--max-mamba-cache-size or lower --max-running-requests"
+            )
+        else:
+            pass
         mapping = self.req_to_token_pool.req_index_to_mamba_index_mapping
         leader_state_slot = mapping[leader.kv.req_pool_idx].to(torch.int64)
         storage.copy_state(
@@ -886,6 +916,7 @@ class OmniBeamCoordinator(BeamCoordinator):
         else:
             pass
         leader_state_slot = active_state_slots[0]
+        # note (MayDomine): SGLang stores a 0-d device tensor here and releases it with .unsqueeze(0); an int would break mamba state release.
         leader.kv.mamba_pool_idx = leader_state_slot
         kept = owned_state_slots != leader_state_slot
         if bool(kept.any()):

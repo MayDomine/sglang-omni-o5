@@ -137,6 +137,15 @@ class MiniCPMOThinkerEngineBuilder(SGLangGenerationEngineBuilder):
             self.is_draft_enabled = True
         else:
             self.is_draft_enabled = False
+        if self.is_draft_enabled and self.hybrid_backbone:
+            raise ValueError(
+                "MiniCPM-o unit onset drafting (SILENCE_HYPOTHESIS) does not support a "
+                "hybrid linear-attention backbone: draft rejection cannot roll back "
+                "the linear-attention recurrent state; serve a dense checkpoint or "
+                "leave the thinker draft off"
+            )
+        else:
+            pass
         if self.hybrid_backbone:
             if overrides.get("disable_radix_cache") is False:
                 raise ValueError(

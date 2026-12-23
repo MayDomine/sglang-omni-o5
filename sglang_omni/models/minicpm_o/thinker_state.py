@@ -66,7 +66,7 @@ class MiniCPMOThinkerSessionState:
     # note (cuzmi): The client ran the task whatever became of the reply, so its result waits for the model's next idle unit through any stop.
     backend_token_ids: list[int] = field(default_factory=list)
     draft_token_ids: list[int] = field(default_factory=list)
-    # note: FC (O5.5 agent slot protocol) session and per-unit state.
+    # note (MayDomine): FC (O5.5 agent slot protocol) session and per-unit state.
     fc_tools: list[dict] = field(default_factory=list)
     fc_pending_events: list[dict] = field(default_factory=list)
     fc_call_serial: int = 0

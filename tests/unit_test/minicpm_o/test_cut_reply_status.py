@@ -52,6 +52,7 @@ SILENT_RESET = Spoken(False, 0, False, False, reset_history=True)
 
 def talker_model() -> SimpleNamespace:
     return SimpleNamespace(
+        config=SimpleNamespace(text_model_type=None),
         codec_eos_id=CODEC_VOCAB_SIZE - 1,
         num_audio_tokens=CODEC_VOCAB_SIZE,
         emb_text=torch.nn.Embedding(8, HIDDEN_SIZE),
@@ -352,7 +353,7 @@ def test_a_unit_decision_reports_the_speak_probability_only_when_present() -> No
         voice(" Hello", end_of_turn=True, is_speech_cut=False, speak_probability=0.25)
     )
     assert [event for event in events if isinstance(event, UnitDecision)] == [
-        UnitDecision(0.25)
+        UnitDecision(0.25, is_listen=False, end_of_turn=True)
     ]
 
     legacy = OutputConverter()

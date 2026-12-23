@@ -13,6 +13,7 @@ from sglang_omni.models.minicpm_o.components.sglang_talker import (
 )
 from sglang_omni.models.minicpm_o.components.talker import build_tts_condition
 from sglang_omni.models.minicpm_o.components.tts_runtime import CODEC_CHUNK_SIZE
+from sglang_omni.models.minicpm_o.hf_config import is_qwen3_5_moe_backbone
 from sglang_omni.models.minicpm_o.native_config import MAX_DRAIN_UNITS
 from sglang_omni.models.minicpm_o.talker_request import CodecTokenizer
 from sglang_omni.proto.request import OmniRequest, StagePayload
@@ -57,6 +58,10 @@ class TalkerAdapter(ARSessionAdapter):
         self.model = model
         self.max_request_length = max_request_length
         self.boundary_token_ids = (model.audio_bos_token_id,)
+        # note (MayDomine): only a 5.5 checkpoint's duplex talker takes text_eos before audio_bos at turn end; 4.5 keeps audio_bos alone.
+        self.turn_end_boundary_token_id = (
+            model.text_eos_token_id if is_qwen3_5_moe_backbone(model.config) else None
+        )
         self.tokenizer = CodecTokenizer(eos_token_id=model.codec_eos_id)
         self.states: dict[SessionIdentity, TalkerSessionState] = {}
 
@@ -83,9 +88,9 @@ class TalkerAdapter(ARSessionAdapter):
         self.states.pop(session_identity, None)
 
     def boundary_tokens_for(self, end_of_turn: bool) -> tuple[int, ...]:
-        """Reference O5.5 duplex condition boundaries: text_eos only when the turn ends, then audio_bos."""
-        if end_of_turn:
-            return (self.model.text_eos_token_id, *self.boundary_token_ids)
+        """Duplex condition boundaries: a 5.5 checkpoint adds text_eos only when the turn ends, then audio_bos; a 4.5 checkpoint always sends audio_bos alone."""
+        if end_of_turn and self.turn_end_boundary_token_id is not None:
+            return (self.turn_end_boundary_token_id, *self.boundary_token_ids)
         else:
             return self.boundary_token_ids
 
@@ -258,7 +263,7 @@ class TalkerAdapter(ARSessionAdapter):
             talker_model_inputs={
                 "rep_penalty": payload.request.params["talker_repetition_penalty"],
                 "masks_chunk_boundary_eos": state.unit_speech_units > 1,
-                # note: the device sampler's slot state enforces the length floor,
+                # note (MayDomine): the device sampler's slot state enforces the length floor,
                 # so SGLang's own history-bound enforcement stays off.
                 "min_new_tokens": (
                     TALKER_TOKENS_PER_UNIT

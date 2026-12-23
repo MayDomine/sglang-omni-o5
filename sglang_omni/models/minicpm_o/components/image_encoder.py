@@ -17,8 +17,10 @@ from sglang_omni.models.minicpm_o.components.canvas_vision import (
     run_tower_with_insert,
 )
 from sglang_omni.models.minicpm_o.components.vision_insert_merger import (
+    WINDOW_KERNEL,
     image_patch_offsets,
     merge_window_patches,
+    normalize_window_kernel,
 )
 from sglang_omni.models.minicpm_o.hf_config import (
     MiniCPMOConfig,
@@ -117,17 +119,34 @@ def load_window_merger_weights(
     return drop_dead_vit_merger_weights(weights)
 
 
-def canvas_merge_grid(downsample_mode: str, tgt_sizes: torch.Tensor) -> torch.Tensor:
-    """The patch grid the final 2x2 merge consumes for one downsample mode.
+def canvas_merge_kernel(vision_config: PretrainedConfig) -> tuple[int, int]:
+    """Return the checkpoint's vision window kernel, refusing sizes the canvas path cannot price."""
+    kernel = normalize_window_kernel(getattr(vision_config, "window_kernel_size", None))
+    if kernel != WINDOW_KERNEL:
+        raise ValueError(
+            "MiniCPM-o vision window_kernel_size "
+            f"{kernel[0]}x{kernel[1]} is not supported; the canvas path implements "
+            "a 2x2 window merge only"
+        )
+    else:
+        pass
+    return kernel
 
-    4x keeps the tower's full grid and merges once, so the image yields
-    patches / 4 tokens. 16x already merged once inside the tower, so the grid
-    it hands over is half and the final merge reaches patches / 16.
-    """
+
+def canvas_merge_grid(
+    downsample_mode: str,
+    tgt_sizes: torch.Tensor,
+    merge_kernel: tuple[int, int] = WINDOW_KERNEL,
+) -> torch.Tensor:
+    """Return the patch grid the final window merge consumes for one downsample mode."""
+    kernel_h, kernel_w = normalize_window_kernel(merge_kernel)
     if downsample_mode == "4x":
         return tgt_sizes
     elif downsample_mode == "16x":
-        return tgt_sizes // 2
+        divisor = torch.tensor(
+            [kernel_h, kernel_w], dtype=tgt_sizes.dtype, device=tgt_sizes.device
+        )
+        return tgt_sizes // divisor
     else:
         raise ValueError(
             f"downsample_mode must be '16x' or '4x', got {downsample_mode!r}"
@@ -231,6 +250,7 @@ class MiniCPMOImageEncoder(nn.Module):
     # Partially constructed instances (tests build them without __init__) keep the
     # checkpoint default.
     downsample_mode = "16x"
+    final_merge_kernel = WINDOW_KERNEL
 
     def __init__(
         self,
@@ -262,6 +282,7 @@ class MiniCPMOImageEncoder(nn.Module):
         from sglang.srt.models.minicpmv import Resampler2_5
 
         vision_config = vision_config_object(config)
+        self.final_merge_kernel = canvas_merge_kernel(vision_config)
         vpm = Idefics2VisionTransformer(vision_config)
         if getattr(config, "drop_vision_last_layer", False):
             vpm.encoder.layers = vpm.encoder.layers[:-1]
@@ -288,7 +309,9 @@ class MiniCPMOImageEncoder(nn.Module):
             else:
                 self.canvas_block = None
                 self.insert_layer_id = 0
-            self.canvas_merger = CanvasPatchMerger(vision_config.hidden_size, embed_dim)
+            self.canvas_merger = CanvasPatchMerger(
+                vision_config.hidden_size, embed_dim, self.final_merge_kernel
+            )
             load_srt_weights(
                 self.canvas_merger,
                 remap_resampler_weights(
@@ -388,9 +411,14 @@ class MiniCPMOImageEncoder(nn.Module):
             self.insert_layer_id,
         )
         packed = self.vpm.post_layernorm(packed)
-        merge_sizes = canvas_merge_grid(self.downsample_mode, device_sizes)
+        merge_sizes = canvas_merge_grid(
+            self.downsample_mode, device_sizes, self.final_merge_kernel
+        )
         rows, _ = merge_window_patches(
-            packed, merge_sizes, image_patch_offsets(merge_sizes)
+            packed,
+            merge_sizes,
+            image_patch_offsets(merge_sizes),
+            self.final_merge_kernel,
         )
         return self.canvas_merger(rows)
 

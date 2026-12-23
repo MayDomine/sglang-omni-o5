@@ -192,8 +192,7 @@ def soundfile_load_wav(sr_target: int) -> WaveformLoader:
 def prompt_variant_path(source: Path, variant: str) -> Path:
     """The instruction file of a behavior prompt variant inside the pinned source.
 
-    ``legacy`` is the pinned behavior.txt; any other name selects
-    ``behavior_<variant>.txt`` beside it, such as ``continuation_v2``.
+    legacy is the pinned behavior.txt; any other name selects behavior_<variant>.txt beside it, such as continuation_v2.
     """
     instruction_directory = (source / REFERENCE_FILES["instruction"][0]).parent
     name = "behavior.txt" if variant == "legacy" else f"behavior_{variant}.txt"

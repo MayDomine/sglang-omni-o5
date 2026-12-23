@@ -10,8 +10,11 @@ from sglang.srt.sampling.sampling_params import TOP_K_ALL
 from sglang_omni.client.client import Client
 from sglang_omni.models.minicpm_o.payload_types import MiniCPMOPipelineState
 from sglang_omni.models.minicpm_o.request_builders import build_sglang_thinker_request
-from sglang_omni.serve.openai_api import build_chat_generate_request
-from sglang_omni.serve.protocol import ChatCompletionRequest
+from sglang_omni.serve.openai_api import (
+    build_chat_generate_request,
+    build_rollout_generate_request,
+)
+from sglang_omni.serve.protocol import ChatCompletionRequest, RolloutGenerateRequest
 
 VOCAB_SIZE = 256
 
@@ -181,6 +184,64 @@ def test_chat_request_beam_width_is_an_alias_for_num_beams() -> None:
 
     assert params["beam_width"] == 3
     assert build_beam_request(params).beam_search.beam_width == 3
+
+
+def test_chat_request_forwards_beam_search_options() -> None:
+    gen_req = build_chat_generate_request(
+        ChatCompletionRequest(
+            model="minicpmo",
+            messages=[{"role": "user", "content": "hello"}],
+            num_beams=3,
+            temperature=0,
+            beam_search_diversity_rate=0.4,
+            beam_search_diversity_mode="rank",
+            beam_search_length_penalty=0.7,
+            beam_search_early_stopping="never",
+        )
+    )
+
+    params = Client.build_omni_request(gen_req).params
+    beam_search = build_beam_request(params).beam_search
+
+    assert params["beam_search_diversity_rate"] == 0.4
+    assert params["beam_search_diversity_mode"] == "rank"
+    assert params["beam_search_length_penalty"] == 0.7
+    assert params["beam_search_early_stopping"] == "never"
+    assert beam_search.beam_width == 3
+    assert beam_search.diversity_rate == 0.4
+    assert beam_search.diversity_mode == "rank"
+    assert beam_search.length_penalty == 0.7
+    assert beam_search.early_stopping == "never"
+
+
+def test_generate_request_forwards_beam_search_options() -> None:
+    gen_req = build_rollout_generate_request(
+        RolloutGenerateRequest(
+            prompt="hello",
+            return_logprob=False,
+            sampling_params={
+                "num_beams": 3,
+                "beam_search_diversity_rate": 0.4,
+                "beam_search_diversity_mode": "rank",
+                "beam_search_length_penalty": 0.7,
+                "beam_search_early_stopping": "never",
+            },
+        )
+    )
+
+    params = Client.build_omni_request(gen_req).params
+    beam_search = build_beam_request(params).beam_search
+
+    assert params["beam_width"] == 3
+    assert params["return_logprob"] is False
+    assert params["beam_search_diversity_rate"] == 0.4
+    assert params["beam_search_diversity_mode"] == "rank"
+    assert params["beam_search_length_penalty"] == 0.7
+    assert params["beam_search_early_stopping"] == "never"
+    assert beam_search.diversity_rate == 0.4
+    assert beam_search.diversity_mode == "rank"
+    assert beam_search.length_penalty == 0.7
+    assert beam_search.early_stopping == "never"
 
 
 def test_chat_request_rejects_conflicting_num_beams_and_beam_width() -> None:

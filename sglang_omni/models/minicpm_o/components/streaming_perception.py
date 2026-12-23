@@ -432,7 +432,7 @@ class MiniCPMOPerceptionState:
             [frame], max_slice_nums=self.max_slice_nums
         )
         pixel_values = processed_image["pixel_values"][0]
-        # note: the checkpoint's processor reports each slice's visual-token count.
+        # note (MayDomine): the checkpoint's processor reports each slice's visual-token count.
         # The hybrid vision tower's grid is resolution dependent, so a fixed
         # per-slice count only holds for the square-resampler trajectory.
         source_tokens = processed_image.get("source_image_visual_tokens")

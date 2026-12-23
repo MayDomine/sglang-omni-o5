@@ -54,9 +54,10 @@ TALKER_CONTEXT_LENGTH = 256
 KV_POOL_TOKENS = 1024
 
 
-def bare_model() -> MiniCPMOTalkerForCausalLM:
+def bare_model(*, o5_5: bool = False) -> MiniCPMOTalkerForCausalLM:
     model = object.__new__(MiniCPMOTalkerForCausalLM)
     nn.Module.__init__(model)
+    model.config = SimpleNamespace(text_model_type="qwen3_5_moe_text" if o5_5 else None)
     model.text_eos_token_id = TEXT_EOS
     model.audio_bos_token_id = AUDIO_BOS
     model.normalize_projected_hidden = True
@@ -96,12 +97,40 @@ def test_condition_length_mismatch_raises():
         model.build_condition_embeddings(torch.tensor([1, 2]), torch.randn(3, LLM_DIM))
 
 
-def test_talker_adapter_adds_text_eos_only_at_end_of_turn():
-    model = bare_model()
+@pytest.mark.parametrize(
+    ("o5_5", "expected_end"),
+    [
+        (False, (AUDIO_BOS,)),
+        (True, (TEXT_EOS, AUDIO_BOS)),
+    ],
+)
+def test_talker_adapter_adds_text_eos_only_at_end_of_turn(
+    o5_5: bool, expected_end: tuple[int, ...]
+):
+    model = bare_model(o5_5=o5_5)
     model.codec_eos_id = CODEC_EOS
     adapter = TalkerAdapter(model, max_request_length=TALKER_MAX_REQUEST_LENGTH)
     assert adapter.boundary_tokens_for(False) == (AUDIO_BOS,)
-    assert adapter.boundary_tokens_for(True) == (TEXT_EOS, AUDIO_BOS)
+    assert adapter.boundary_tokens_for(True) == expected_end
+
+
+@pytest.mark.parametrize(("o5_5", "extra_rows"), [(False, 0), (True, 1)])
+def test_talker_build_conditions_turn_end_boundary_by_checkpoint(
+    o5_5: bool, extra_rows: int
+):
+    model = bare_model(o5_5=o5_5)
+    model.num_audio_tokens = NUM_AUDIO_TOKENS
+    model.codec_eos_id = CODEC_EOS
+    adapter = TalkerAdapter(model, max_request_length=TALKER_MAX_REQUEST_LENGTH)
+    payload = talker_unit_payload(TURN_END_UNIT)
+    adapter.open(IDENTITY, payload.request)
+    chunk = TimedChunk("audio", 0, 1000, 0, b"")
+
+    adapter.prepare_unit(IDENTITY, chunk, payload)
+    request_data = adapter.build(IDENTITY, chunk, payload)
+
+    condition = request_data.unit_embedding_spans[-1].input_embeds
+    assert condition.shape[0] == CONDITIONS_PER_UNIT + 1 + extra_rows
 
 
 def test_prefill_graphs_resolve_the_talker_decoder():
@@ -447,7 +476,7 @@ def talker_unit_payload(unit_index: int) -> StagePayload:
 
 def test_a_turn_past_the_talker_context_keeps_its_newest_units() -> None:
     """Every unit fits the talker request limit: a unit that would not restarts the turn's history from its newest finished units that fit with it in half the limit, and a new turn starts empty."""
-    model = bare_model()
+    model = bare_model(o5_5=True)
     model.num_audio_tokens = NUM_AUDIO_TOKENS
     model.codec_eos_id = CODEC_EOS
     adapter = TalkerAdapter(model, max_request_length=TALKER_MAX_REQUEST_LENGTH)

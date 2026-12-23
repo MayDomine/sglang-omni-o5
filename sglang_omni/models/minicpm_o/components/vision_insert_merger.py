@@ -14,8 +14,28 @@ WINDOW_KERNEL = (2, 2)
 """Attention window and merge kernel of the inserted vision block."""
 
 
-def _as_int(value: object) -> int:
+def as_int(value: object) -> int:
     return int(value.item() if hasattr(value, "item") else value)
+
+
+def normalize_window_kernel(raw: object) -> tuple[int, int]:
+    """Return a positive (height, width) window kernel from a checkpoint field."""
+    if raw is None:
+        return WINDOW_KERNEL
+    elif not isinstance(raw, (list, tuple)) or len(raw) != 2:
+        raise ValueError(
+            f"window_kernel_size must be a pair of positive integers, got {raw!r}"
+        )
+    else:
+        pass
+    kernel = (as_int(raw[0]), as_int(raw[1]))
+    if kernel[0] <= 0 or kernel[1] <= 0:
+        raise ValueError(
+            f"window_kernel_size must be a pair of positive integers, got {raw!r}"
+        )
+    else:
+        pass
+    return kernel
 
 
 def window_attention_layout(
@@ -34,8 +54,8 @@ def window_attention_layout(
     lengths: list[int] = []
     offset = 0
     for height, width in tgt_sizes:
-        height = _as_int(height)
-        width = _as_int(width)
+        height = as_int(height)
+        width = as_int(width)
         grid = torch.arange(height * width, device=device).reshape(height, width)
         for row in range(0, height, window_h):
             for column in range(0, width, window_w):
@@ -79,8 +99,8 @@ def merge_window_patches(
     merged: list[tuple[torch.Tensor, torch.Tensor]] = []
     new_sizes = torch.zeros_like(tgt_sizes)
     for index, (height, width) in enumerate(tgt_sizes):
-        height = _as_int(height)
-        width = _as_int(width)
+        height = as_int(height)
+        width = as_int(width)
         if height % merge_h != 0 or width % merge_w != 0:
             raise ValueError(
                 f"patch grid {height}x{width} is not divisible by the merge "

@@ -598,6 +598,24 @@ def test_hybrid_builder_disables_radix_cache_automatically(caplog) -> None:
         builder.adjust_overrides({"disable_radix_cache": False})
 
 
+def test_hybrid_builder_rejects_the_thinker_draft() -> None:
+    from sglang_omni.models.minicpm_o.native_config import SILENCE_HYPOTHESIS_ALGORITHM
+
+    builder = MiniCPMOThinkerEngineBuilder(window=MiniCPMODuplexWindow())
+    builder.hybrid_backbone = True
+
+    with pytest.raises(ValueError, match="SILENCE_HYPOTHESIS"):
+        builder.adjust_overrides(
+            {"speculative_algorithm": SILENCE_HYPOTHESIS_ALGORITHM}
+        )
+    assert builder.is_draft_enabled is True
+
+    dense = MiniCPMOThinkerEngineBuilder(window=MiniCPMODuplexWindow())
+    dense.adjust_overrides({"speculative_algorithm": SILENCE_HYPOTHESIS_ALGORITHM})
+    assert dense.is_draft_enabled is True
+    assert dense.hybrid_backbone is False
+
+
 def test_checkpoint_uses_hybrid_backbone_reads_a_local_config(tmp_path) -> None:
     assert not checkpoint_uses_hybrid_backbone(tmp_path)
     (tmp_path / "config.json").write_text(

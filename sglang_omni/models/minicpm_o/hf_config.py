@@ -11,6 +11,11 @@ import yaml
 from transformers import AutoConfig, PretrainedConfig
 from transformers.models.qwen3.configuration_qwen3 import Qwen3Config
 
+try:
+    from sglang.srt.configs.qwen3_5 import Qwen3_5MoeTextConfig
+except ImportError:
+    Qwen3_5MoeTextConfig = None
+
 QWEN3_BACKBONE = "qwen3"
 QWEN3_5_MOE_BACKBONE = "qwen3_5_moe_text"
 FULL_ATTENTION_LAYER = "full_attention"
@@ -165,17 +170,12 @@ def text_config_dict(config: PretrainedConfig) -> dict:
 
 
 def hybrid_text_config(config: PretrainedConfig) -> PretrainedConfig:
-    """Return the hybrid text config, using the engine's class when it is importable.
-
-    The registration asks for this config's type to decide whether the model is
-    hybrid, and only the engine's own class satisfies that test. The import stays
-    local so this module keeps working where the engine is absent.
-    """
+    """Return the hybrid text config with the engine's class, because registration checks that type."""
     fields = text_config_dict(config)
-    try:
-        from sglang.srt.configs.qwen3_5 import Qwen3_5MoeTextConfig
-    except ImportError:
+    if Qwen3_5MoeTextConfig is None:
         return PretrainedConfig.from_dict(fields)
+    else:
+        pass
     return Qwen3_5MoeTextConfig(**fields)
 
 
