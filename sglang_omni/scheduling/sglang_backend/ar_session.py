@@ -16,7 +16,7 @@ from sglang.srt.managers.io_struct import (
     SessionParams,
     TokenizedGenerateReqInput,
 )
-from sglang.srt.managers.schedule_batch import FINISH_ABORT, Req
+from sglang.srt.managers.schedule_batch import FINISH_ABORT, MultimodalInputs, Req
 from sglang.srt.managers.schedule_policy import AddReqResult, PrefillAdder
 from sglang.srt.managers.scheduler_components.request_list import IndexedReqList
 from sglang.srt.mem_cache.base_prefix_cache import window_sub_pool_of
@@ -51,6 +51,11 @@ from sglang_omni.scheduling.sglang_backend.history_cut import (
 from sglang_omni.scheduling.sglang_backend.request_data import (
     EmbeddingSpan,
     SGLangARRequestData,
+)
+from sglang_omni.scheduling.sglang_backend.session_positions import (
+    cut_session_positions,
+    request_positions,
+    rewind_session_positions,
 )
 from sglang_omni.scheduling.types import RequestOutput
 
@@ -334,6 +339,8 @@ class SessionUnit:
     prompt_length: int = 0
     # note (bianyutong): A draft borrows the session's KV record and hands it back on completion or preemption.
     is_draft: bool = False
+    # note (MayDomine): The full MRoPE positions of this unit's prompt; only the session carries them while a canvas checkpoint serves images.
+    mrope_positions: torch.Tensor | None = None
 
 
 @dataclass(kw_only=True)
@@ -347,6 +354,8 @@ class BridgeSession:
     output_read: StagePayload | None = None
     # note (bianyutong): The finished unit a draft unit follows, until the draft starts or the next input arrives first.
     draft_source_unit: SessionUnit | None = None
+    # note (MayDomine): Committed MRoPE positions for the session's prompt tokens.
+    mrope_positions: torch.Tensor | None = None
 
 
 class ARSessionBridge:
@@ -524,6 +533,7 @@ class ARSessionBridge:
         if preparation.reset_history:
             session_id = unit.session_identity.id
             self.sessions[session_id].embedding_spans.clear()
+            self.sessions[session_id].mrope_positions = None
             self.release_streaming_session(session_id)
             if not self.open_streaming_session(session_id):
                 raise RuntimeError("native session reset failed")
@@ -605,6 +615,9 @@ class ARSessionBridge:
             session.embedding_spans = [
                 span for span in session.embedding_spans if span.end <= kept_token_count
             ]
+            session.mrope_positions = rewind_session_positions(
+                getattr(session, "mrope_positions", None), kept_token_count
+            )
 
     def create_session_request(
         self, payload: StagePayload, request_data: SGLangARRequestData
@@ -712,6 +725,24 @@ class ARSessionBridge:
         unit.native_offset = offset
         unit.prompt_length = len(adapter_request.origin_input_ids)
         request_data.session_history_length = offset
+        positioned = request_positions(
+            getattr(session, "mrope_positions", None),
+            offset,
+            unit.prompt_length,
+            request_data.unit_mrope_positions,
+        )
+        if positioned is not None:
+            full_positions, delta = positioned
+            assert full_positions.shape[1] == offset + unit.prompt_length
+            multimodal_inputs = MultimodalInputs(mm_items=[])
+            multimodal_inputs.mrope_positions = full_positions
+            multimodal_inputs.mrope_position_delta = torch.tensor(
+                delta, dtype=torch.long
+            )
+            session_request.multimodal_inputs = multimodal_inputs
+            unit.mrope_positions = full_positions
+        else:
+            pass
         unit.embedding_spans = [
             EmbeddingSpan(
                 start=span.start + offset,
@@ -746,10 +777,23 @@ class ARSessionBridge:
         self, session: BridgeSession, native_session: Session, cut: HistoryCut
     ) -> None:
         """Drop the cut from an idle session's ids, KV and embedding spans; later positions move down."""
-        cut_token_ids(native_session, cut)
         record = self.bridge_scheduler.tree_cache.session_records().get(
             native_session.session_id
         )
+        mrope_distances: torch.Tensor | None = None
+        mrope_positions = getattr(session, "mrope_positions", None)
+        if mrope_positions is None:
+            pass
+        else:
+            total_length = (
+                record.kv_committed_len
+                if record is not None
+                else mrope_positions.shape[1]
+            )
+            session.mrope_positions, mrope_distances = cut_session_positions(
+                mrope_positions, cut, total_length
+            )
+        cut_token_ids(native_session, cut)
         # note (0xtoward): After an abort the session holds no KV, and the next unit re-prefills the shortened ids.
         hybrid = isinstance(
             self.bridge_scheduler.req_to_token_pool, HybridReqToTokenPool
@@ -766,6 +810,7 @@ class ARSessionBridge:
                 cut,
                 self.adapter.shift_key_positions,
                 draft_kv=self.draft_kv,
+                position_distances=mrope_distances,
             )
         elif hybrid:
             # A hybrid slot without a KV row still holds a state slot; release it so the next unit starts clean.
@@ -1161,6 +1206,11 @@ class ARSessionBridge:
                 self.trim_draft_kv(unit)
             elif not unit.is_draft:
                 session.embedding_spans.extend(unit.embedding_spans)
+                unit_mrope_positions = getattr(unit, "mrope_positions", None)
+                if unit_mrope_positions is not None:
+                    session.mrope_positions = unit_mrope_positions
+                else:
+                    pass
             else:
                 pass
             session.unit = None

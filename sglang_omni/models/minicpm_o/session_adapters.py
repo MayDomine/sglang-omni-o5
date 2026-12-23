@@ -17,6 +17,10 @@ from transformers import PreTrainedTokenizerBase
 
 from sglang_omni.audio.vad import StatelessVAD
 from sglang_omni.client.client import Client
+from sglang_omni.models.minicpm_o.canvas_positions import (
+    CanvasSpecialTokens,
+    canvas_position_ids,
+)
 from sglang_omni.models.minicpm_o.components.code2wav import OUTPUT_SAMPLE_RATE
 from sglang_omni.models.minicpm_o.components.streaming_perception import (
     SAMPLE_RATE,
@@ -31,6 +35,7 @@ from sglang_omni.models.minicpm_o.native_config import (
     MiniCPMODuplexSampling,
     MiniCPMODuplexWindow,
 )
+from sglang_omni.models.minicpm_o.request_builders import canvas_special_tokens
 from sglang_omni.models.minicpm_o.routing import THINKER_STAGE
 from sglang_omni.models.minicpm_o.special_tokens import (
     DELEGATE_SPECIAL_TOKENS,
@@ -115,6 +120,40 @@ def plan_embedding_spans(
     ]
 
 
+def duplex_unit_canvas_positions(
+    token_ids: list[int],
+    plan: PerceptionStepPlan,
+    token_offset: int,
+    special: CanvasSpecialTokens | None,
+) -> torch.Tensor | None:
+    """The unit's canvas positions, relative to its start, or None when it carries no image."""
+    if special is None:
+        return None
+    else:
+        pass
+    bounds = plan.get("image_bounds")
+    target_sizes = plan.get("image_tgt_sizes")
+    if (
+        bounds is None
+        or target_sizes is None
+        or bounds.numel() == 0
+        or target_sizes.numel() == 0
+    ):
+        return None
+    else:
+        pass
+    if bounds.ndim != 2 or bounds.shape[1] != 2 or target_sizes.shape != bounds.shape:
+        raise ValueError("canvas image bounds and target sizes must be N x 2 tensors")
+    else:
+        pass
+    return canvas_position_ids(
+        torch.tensor(token_ids, dtype=torch.long),
+        bounds.to(dtype=torch.long, device="cpu") + token_offset,
+        target_sizes.to(dtype=torch.long, device="cpu"),
+        special,
+    )
+
+
 def keep_through_unit_of(event: TimedChunk) -> int | None:
     """The unit a stop or truncate control keeps the reply through; None when the payload carries none, as any session client may send."""
     keep_through_unit = event.payload.get("keep_through_unit")
@@ -157,8 +196,34 @@ class ThinkerAdapter(ARSessionAdapter):
         self.special: MiniCPMOSpecialTokenIds = resolve_special_token_ids(
             tokenizer, bad_token_ids=tuple(tokenizer.bad_token_ids)
         )
+        self.canvas_special: CanvasSpecialTokens | None = None
+        self.is_canvas_special_checked: bool = False
         self.states: dict[SessionIdentity, MiniCPMOThinkerSessionState] = {}
         self.silence_unit_plan: PerceptionStepPlan | None = None
+
+    def unit_canvas_positions(
+        self, token_ids: list[int], plan: PerceptionStepPlan, token_offset: int
+    ) -> torch.Tensor | None:
+        """The unit's canvas positions when it carries image geometry, else None."""
+        bounds = plan.get("image_bounds")
+        target_sizes = plan.get("image_tgt_sizes")
+        if (
+            bounds is None
+            or target_sizes is None
+            or bounds.numel() == 0
+            or target_sizes.numel() == 0
+        ):
+            return None
+        else:
+            pass
+        if not self.is_canvas_special_checked:
+            self.canvas_special = canvas_special_tokens(self.tokenizer)
+            self.is_canvas_special_checked = True
+        else:
+            pass
+        return duplex_unit_canvas_positions(
+            token_ids, plan, token_offset, self.canvas_special
+        )
 
     def open(self, session_identity: SessionIdentity, request: OmniRequest) -> None:
         state = MiniCPMOThinkerSessionState(
@@ -441,6 +506,9 @@ class ThinkerAdapter(ARSessionAdapter):
             is_turn_ended_at_start=state.is_turn_ended,
             generated_history_at_start=list(state.generated_history),
             draft_token_ids=draft_token_ids,
+            unit_mrope_positions=self.unit_canvas_positions(
+                token_ids, plan, len(prefix)
+            ),
         )
 
     def build_draft(
@@ -813,6 +881,9 @@ class ThinkerAdapter(ARSessionAdapter):
             is_turn_ended_at_start=state.is_turn_ended,
             generated_history_at_start=list(state.generated_history),
             draft_token_ids=[],
+            unit_mrope_positions=self.unit_canvas_positions(
+                token_ids, plan, len(prefix)
+            ),
         )
 
     def coerce_fc_argument(

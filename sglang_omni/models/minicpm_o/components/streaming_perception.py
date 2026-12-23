@@ -97,6 +97,8 @@ class PerceptionStepPlan(TypedDict):
     token_ids: list[int]
     input_embeds: torch.Tensor
     embedding_spans: list[EmbeddingSpanPlan]
+    image_bounds: torch.Tensor
+    image_tgt_sizes: torch.Tensor
     silence_unit_plan: PerceptionStepPlan | None
 
 
@@ -207,6 +209,7 @@ class MiniCPMOPerceptionState:
     image_encoder: ImageEncoder
     mel_filter_bank: LogMelFilterBank
     downsample_mode: Literal["16x", "4x"] = "16x"
+    canvas_token_grid: bool = False
     accepts_downsample_mode: bool = field(init=False)
     audio_buffer: np.ndarray = field(
         default_factory=lambda: np.zeros(0, dtype=np.float32)
@@ -299,6 +302,7 @@ class MiniCPMOPerceptionState:
         post_audio_prompt: str | None = None,
         fc_mode: bool = False,
         downsample_mode: Literal["16x", "4x"] = "16x",
+        canvas_token_grid: bool = False,
     ) -> MiniCPMOPerceptionState:
         state = cls(
             tokenizer=tokenizer,
@@ -310,6 +314,7 @@ class MiniCPMOPerceptionState:
             mel_filter_bank=mel_filter_bank,
             fc_mode=fc_mode,
             downsample_mode=downsample_mode,
+            canvas_token_grid=canvas_token_grid,
         )
         if post_audio_prompt is None:
             prompt_ids = list(
@@ -487,12 +492,19 @@ class MiniCPMOPerceptionState:
                 max_slice_nums=max_slice_nums,
             )
         pixel_values = processed_image["pixel_values"][0]
+        tgt_sizes = processed_image["tgt_sizes"][0]
         # note (MayDomine): the checkpoint's processor reports each slice's visual-token count.
         # The hybrid vision tower's grid is resolution dependent, so a fixed
         # per-slice count only holds for the square-resampler trajectory.
         source_tokens = processed_image.get("source_image_visual_tokens")
         patch_tokens = processed_image.get("patch_visual_tokens")
-        if source_tokens and source_tokens[0]:
+        if self.canvas_token_grid:
+            # note (MayDomine): the checkpoint's process_image ignores its downsample_mode
+            # argument when counting tokens, so the hybrid tower derives them from its grid.
+            slice_tokens = tuple(
+                self.canvas_slice_tokens(target_size) for target_size in tgt_sizes
+            )
+        elif source_tokens and source_tokens[0]:
             source_count = int(source_tokens[0][0])
             patch_count = (
                 int(patch_tokens[0][0])
@@ -504,9 +516,24 @@ class MiniCPMOPerceptionState:
             slice_tokens = (IMAGE_TOKENS,) * len(pixel_values)
         return PreparedImageFeatures(
             pixel_values=pixel_values,
-            tgt_sizes=processed_image["tgt_sizes"][0],
+            tgt_sizes=tgt_sizes,
             slice_tokens=slice_tokens,
         )
+
+    def canvas_slice_tokens(self, target_size: torch.Tensor) -> int:
+        """Visual tokens the hybrid canvas tower emits for one slice of this patch grid."""
+        height, width = int(target_size[0]), int(target_size[1])
+        if self.downsample_mode == "4x":
+            merged_height, merged_width = height, width
+        else:
+            merged_height, merged_width = height // 2, width // 2
+        token_count = (merged_height // 2) * (merged_width // 2)
+        if token_count <= 0:
+            raise ValueError(
+                f"target size {(height, width)} has no visual tokens in {self.downsample_mode} mode"
+            )
+        else:
+            return token_count
 
     def encode_images(
         self, prepared_image_features: tuple[PreparedImageFeatures, ...]
@@ -548,6 +575,7 @@ class MiniCPMOPerceptionState:
         audio_embeds: torch.Tensor,
         image_embeds: tuple[torch.Tensor, ...] = (),
         image_slice_tokens: tuple[tuple[int, ...], ...] = (),
+        image_tgt_sizes: tuple[torch.Tensor, ...] = (),
     ) -> PerceptionStepPlan:
         token_ids: list[int] = []
         embedding_blocks: list[torch.Tensor] = []
@@ -596,12 +624,20 @@ class MiniCPMOPerceptionState:
         token_ids.append(self.unit_token_id)
         slot_ids = self.slot_token_ids
         assert len(image_embeds) == len(image_slice_tokens)
+        if image_tgt_sizes and len(image_tgt_sizes) != len(image_embeds):
+            raise ValueError(
+                "image_tgt_sizes needs one target-size tensor per image frame"
+            )
+        else:
+            pass
+        image_bounds: list[tuple[int, int]] = []
+        image_target_rows: list[torch.Tensor] = []
         if slot_ids is not None and image_embeds:
             token_ids.append(slot_ids["user_video_slot_start"])
         else:
             pass
-        for frame_embeds, slice_tokens in zip(
-            image_embeds, image_slice_tokens, strict=True
+        for frame_index, (frame_embeds, slice_tokens) in enumerate(
+            zip(image_embeds, image_slice_tokens, strict=True)
         ):
             assert (
                 frame_embeds.ndim == 2
@@ -614,8 +650,28 @@ class MiniCPMOPerceptionState:
             ):
                 marker = "image" if slice_index == 0 else "slice"
                 token_ids.append(self.image_marker_ids[f"<{marker}>"])
+                token_start = len(token_ids)
                 add_embeds(slice_embeds, "image")
+                image_bounds.append((token_start, len(token_ids)))
                 token_ids.append(self.image_marker_ids[f"</{marker}>"])
+            if image_tgt_sizes:
+                image_target_rows.append(image_tgt_sizes[frame_index].reshape(-1, 2))
+            else:
+                pass
+        if image_target_rows:
+            target_sizes = torch.cat(image_target_rows, dim=0)
+        else:
+            target_sizes = torch.zeros((0, 2), dtype=torch.long)
+        if image_bounds:
+            bounds_tensor = torch.tensor(image_bounds, dtype=torch.long)
+        else:
+            bounds_tensor = torch.zeros((0, 2), dtype=torch.long)
+        if target_sizes.numel() and target_sizes.shape[0] != bounds_tensor.shape[0]:
+            raise ValueError(
+                "image bounds and target sizes must describe the same slices"
+            )
+        else:
+            pass
         if slot_ids is not None and image_embeds:
             token_ids.append(slot_ids["user_video_slot_end"])
         else:
@@ -637,5 +693,7 @@ class MiniCPMOPerceptionState:
             token_ids=token_ids,
             input_embeds=torch.cat(embedding_blocks, dim=0),
             embedding_spans=spans,
+            image_bounds=bounds_tensor,
+            image_tgt_sizes=target_sizes,
             silence_unit_plan=None,
         )

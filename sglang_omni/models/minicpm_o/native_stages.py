@@ -89,6 +89,7 @@ class PendingMelUnit:
     mel_window: np.ndarray
     image_embeds: tuple[torch.Tensor, ...]
     image_slice_tokens: tuple[tuple[int, ...], ...]
+    image_tgt_sizes: tuple[torch.Tensor, ...]
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -98,6 +99,7 @@ class PendingAudioUnit:
     audio: StreamingAudioChunk
     image_embeds: tuple[torch.Tensor, ...]
     image_slice_tokens: tuple[tuple[int, ...], ...]
+    image_tgt_sizes: tuple[torch.Tensor, ...]
 
 
 class PerceptionHooks(BatchedSessionHooks):
@@ -111,6 +113,7 @@ class PerceptionHooks(BatchedSessionHooks):
         mel_filter_bank: LogMelFilterBank,
         reference_cache_capacity: int,
         downsample_mode: Literal["16x", "4x"] = "16x",
+        canvas_token_grid: bool = False,
     ) -> None:
         self.tokenizer = tokenizer
         self.processor = processor
@@ -120,6 +123,7 @@ class PerceptionHooks(BatchedSessionHooks):
         self.mel_filter_bank = mel_filter_bank
         self.reference_cache_capacity = reference_cache_capacity
         self.downsample_mode = downsample_mode
+        self.canvas_token_grid = canvas_token_grid
         self.reference_embeds_cache: OrderedDict[str, torch.Tensor] = OrderedDict()
         self.reference_cache_lock: threading.Lock = threading.Lock()
         self.states: dict[SessionIdentity, MiniCPMOPerceptionState] = {}
@@ -190,6 +194,7 @@ class PerceptionHooks(BatchedSessionHooks):
             ),
             fc_mode=fc_mode,
             downsample_mode=self.downsample_mode,
+            canvas_token_grid=self.canvas_token_grid,
         )
 
     def append_batch(self, appends: list[SessionAppend]) -> list[StagePayload]:
@@ -235,6 +240,9 @@ class PerceptionHooks(BatchedSessionHooks):
                         mel_window=state.prepare_audio(waveform),
                         image_embeds=image_embeds,
                         image_slice_tokens=image_slice_tokens,
+                        image_tgt_sizes=tuple(
+                            prepared.tgt_sizes for prepared in prepared_image_features
+                        ),
                     )
                 )
         windows: dict[int, list[PendingMelUnit]] = defaultdict(list)
@@ -253,6 +261,7 @@ class PerceptionHooks(BatchedSessionHooks):
                         audio=unit.state.mel_chunk(window_log_mel),
                         image_embeds=unit.image_embeds,
                         image_slice_tokens=unit.image_slice_tokens,
+                        image_tgt_sizes=unit.image_tgt_sizes,
                     )
                 )
         groups: dict[AudioBatchKey, list[PendingAudioUnit]] = defaultdict(list)
@@ -267,7 +276,10 @@ class PerceptionHooks(BatchedSessionHooks):
             ):
                 unit.state.finish_audio(audio_encoder_state)
                 unit.payload.data = unit.state.build_step_plan(
-                    audio_embeds, unit.image_embeds, unit.image_slice_tokens
+                    audio_embeds,
+                    unit.image_embeds,
+                    unit.image_slice_tokens,
+                    unit.image_tgt_sizes,
                 )
                 if unit.state.audio_chunk_index == 1:
                     unit.payload.data["silence_unit_plan"] = self.silence_unit_plan
@@ -293,6 +305,7 @@ class PerceptionHooks(BatchedSessionHooks):
                     stack_frames=1,
                     mel_filter_bank=self.mel_filter_bank,
                     downsample_mode=self.downsample_mode,
+                    canvas_token_grid=self.canvas_token_grid,
                 )
                 for _ in range(batch_size)
             ]
@@ -570,6 +583,7 @@ def create_perception_scheduler(
         ),
         reference_cache_capacity=max_open_sessions,
         downsample_mode=downsample_mode,
+        canvas_token_grid=bool(getattr(image_encoder, "emits_canvas_grid", False)),
     )
     # note (Junnan Li): The scheduler hands one call every ready session, so batches go up to the session limit.
     hooks.warm_up(max_open_sessions)

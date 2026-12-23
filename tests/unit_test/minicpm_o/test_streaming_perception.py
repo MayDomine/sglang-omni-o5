@@ -246,6 +246,24 @@ def test_prepare_image_uses_processor_visual_token_counts(
     ]
 
 
+def test_plan_reports_canvas_image_bounds_and_target_sizes(
+    state: MiniCPMOPerceptionState,
+) -> None:
+    state.audio_chunk_index = 2
+    tgt_sizes = torch.tensor([[8, 8], [8, 8]], dtype=torch.int32)
+    plan = state.build_step_plan(
+        torch.zeros((10, 4)),
+        (torch.zeros((128, 4)),),
+        ((64, 64),),
+        (tgt_sizes,),
+    )
+    assert plan["image_bounds"].tolist() == [[2, 66], [68, 132]]
+    assert torch.equal(plan["image_tgt_sizes"], tgt_sizes)
+    empty = state.build_step_plan(torch.zeros((10, 4)))
+    assert empty["image_bounds"].shape == (0, 2)
+    assert empty["image_tgt_sizes"].shape == (0, 2)
+
+
 def test_state_prepare_image_passes_the_configured_downsample_mode(
     state: MiniCPMOPerceptionState,
 ) -> None:
@@ -264,6 +282,25 @@ def test_state_prepare_image_passes_the_configured_downsample_mode(
         "downsample_mode": "4x",
     }
     assert prepared.slice_tokens == (256, 256)
+
+
+def test_canvas_grid_slice_tokens_follow_downsample_mode(
+    state: MiniCPMOPerceptionState,
+) -> None:
+    state.processor.process_image.return_value = {
+        "pixel_values": [[torch.zeros((3, 2, 3))]],
+        "tgt_sizes": [torch.tensor([[24, 40]], dtype=torch.int32)],
+        "source_image_visual_tokens": [[60]],
+        "patch_visual_tokens": [[0]],
+    }
+    four = replace(state, canvas_token_grid=True, downsample_mode="4x")
+    assert four.prepare_image(decode_frame(encoded_image("PNG")), 1).slice_tokens == (
+        240,
+    )
+    sixteen = replace(state, canvas_token_grid=True, downsample_mode="16x")
+    assert sixteen.prepare_image(
+        decode_frame(encoded_image("PNG")), 1
+    ).slice_tokens == (60,)
 
 
 def test_state_rejects_an_unknown_downsample_mode(

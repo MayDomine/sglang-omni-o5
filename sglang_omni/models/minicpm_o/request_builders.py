@@ -105,7 +105,10 @@ def canvas_special_tokens(
         else:
             ids[field] = int(token_id)
     newline = tokenizer.encode("\n", add_special_tokens=False)
-    return CanvasSpecialTokens(**ids, newline=newline[0] if newline else None)
+    newline_id = (
+        int(newline[0]) if isinstance(newline, (list, tuple)) and newline else None
+    )
+    return CanvasSpecialTokens(**ids, newline=newline_id)
 
 
 def apply_mm_pad_values(

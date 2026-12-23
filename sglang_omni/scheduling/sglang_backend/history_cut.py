@@ -164,6 +164,7 @@ def cut_retained_kv(
     shift_key_positions: KeyPositionShifter,
     *,
     draft_kv: DraftSessionKV | None = None,
+    position_distances: torch.Tensor | None = None,
 ) -> None:
     """Move the KV kept after the cut down the session row, with each key re-encoded at its new position, and free the row tail.
 
@@ -188,9 +189,19 @@ def cut_retained_kv(
             for (_, end), kept_end in zip(cut.ranges, kept_ends)
         ]
     )
-    distances = kept_positions - torch.arange(
-        first_start, kept_length, device=row.device
-    )
+    if position_distances is not None:
+        if position_distances.numel() != kept_positions.numel():
+            raise ValueError(
+                f"history cut has {kept_positions.numel()} retained KV tokens, got "
+                f"{position_distances.numel()} position distances"
+            )
+        else:
+            pass
+        distances = position_distances.to(device=row.device, dtype=torch.long)
+    else:
+        distances = kept_positions - torch.arange(
+            first_start, kept_length, device=row.device
+        )
     source_slots = row[kept_positions].to(torch.int64)
     target_slots = row[first_start:kept_length].to(torch.int64)
     move_retained_kv(
