@@ -28,5 +28,4 @@ stages:
     engine:
       # A hybrid backbone needs the radix cache off; the thinker builder also sets this.
       disable_radix_cache: true
-      disable_cuda_graph: true
       max_running_requests: 32
