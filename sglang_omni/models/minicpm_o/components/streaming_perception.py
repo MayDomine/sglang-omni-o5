@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import inspect
 from dataclasses import dataclass, field
 from io import BytesIO
 from typing import Literal, Protocol, TypedDict
@@ -206,6 +207,7 @@ class MiniCPMOPerceptionState:
     image_encoder: ImageEncoder
     mel_filter_bank: LogMelFilterBank
     downsample_mode: Literal["16x", "4x"] = "16x"
+    accepts_downsample_mode: bool = field(init=False)
     audio_buffer: np.ndarray = field(
         default_factory=lambda: np.zeros(0, dtype=np.float32)
     )
@@ -238,6 +240,17 @@ class MiniCPMOPerceptionState:
         if self.downsample_mode not in ("16x", "4x"):
             raise ValueError(
                 f"downsample_mode must be '16x' or '4x', got {self.downsample_mode!r}"
+            )
+        else:
+            pass
+        signature = inspect.signature(self.processor.process_image)
+        self.accepts_downsample_mode = "downsample_mode" in signature.parameters or any(
+            parameter.kind is inspect.Parameter.VAR_KEYWORD
+            for parameter in signature.parameters.values()
+        )
+        if self.downsample_mode == "4x" and not self.accepts_downsample_mode:
+            raise ValueError(
+                "downsample_mode '4x' needs a processor whose process_image accepts downsample_mode"
             )
         else:
             pass
@@ -462,11 +475,17 @@ class MiniCPMOPerceptionState:
     def prepare_image(
         self, image: Image.Image, max_slice_nums: int
     ) -> PreparedImageFeatures:
-        processed_image = self.processor.process_image(
-            [image],
-            max_slice_nums=max_slice_nums,
-            downsample_mode=self.downsample_mode,
-        )
+        if self.accepts_downsample_mode:
+            processed_image = self.processor.process_image(
+                [image],
+                max_slice_nums=max_slice_nums,
+                downsample_mode=self.downsample_mode,
+            )
+        else:
+            processed_image = self.processor.process_image(
+                [image],
+                max_slice_nums=max_slice_nums,
+            )
         pixel_values = processed_image["pixel_values"][0]
         # note (MayDomine): the checkpoint's processor reports each slice's visual-token count.
         # The hybrid vision tower's grid is resolution dependent, so a fixed

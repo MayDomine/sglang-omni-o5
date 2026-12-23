@@ -382,7 +382,10 @@ class MiniCPMOVocoderRuntime:
             list(self.synthesize_batch(batch))
         for request in requests:
             self.close_session(request.session_id)
-        torch.cuda.empty_cache()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+        else:
+            pass
 
     def warm_up_vocoder(self) -> None:
         # note (Junnan Li): A forward takes at most every open session and a chunk holds at most one window of tokens, and cuDNN keeps its plans per thread.

@@ -273,6 +273,54 @@ def test_state_rejects_an_unknown_downsample_mode(
         replace(state, downsample_mode="8x")
 
 
+class LegacyProcessor:
+    """An o4.5 processor whose process_image takes neither downsample_mode nor extra keywords."""
+
+    def __init__(self) -> None:
+        self.calls: list[dict[str, object]] = []
+
+    def process_image(
+        self,
+        images: list[Image.Image] | None = None,
+        do_pad: bool = True,
+        max_slice_nums: int = 1,
+        return_tensors: str = "pt",
+    ) -> dict[str, object]:
+        self.calls.append(
+            {
+                "images": images,
+                "do_pad": do_pad,
+                "max_slice_nums": max_slice_nums,
+                "return_tensors": return_tensors,
+            }
+        )
+        return {
+            "pixel_values": [[torch.zeros((3, 2, 3))]],
+            "tgt_sizes": [torch.tensor([[1, 1]], dtype=torch.int32)],
+            "source_image_visual_tokens": [[64]],
+            "patch_visual_tokens": [[64]],
+        }
+
+
+def test_legacy_processor_omits_downsample_mode_for_16x(
+    state: MiniCPMOPerceptionState,
+) -> None:
+    legacy = LegacyProcessor()
+    legacy_state = replace(state, processor=legacy)
+    prepared = legacy_state.prepare_image(decode_frame(encoded_image("PNG")), 2)
+    assert len(legacy.calls) == 1
+    assert legacy.calls[0]["max_slice_nums"] == 2
+    assert "downsample_mode" not in legacy.calls[0]
+    assert prepared.slice_tokens == (64,)
+
+
+def test_legacy_processor_rejects_4x(
+    state: MiniCPMOPerceptionState,
+) -> None:
+    with pytest.raises(ValueError, match="downsample_mode"):
+        replace(state, processor=LegacyProcessor(), downsample_mode="4x")
+
+
 def test_slot_protocol_wraps_image_audio_and_decision() -> None:
     tokenizer = Mock(unk_token_id=0)
     ids = {
