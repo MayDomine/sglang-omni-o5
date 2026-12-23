@@ -60,6 +60,7 @@ class ResponseProgress(ResponseEvent):
     item_id: str
     text_end: int
     audio_ms: float
+    aligned: bool = False
 
 
 @dataclass(frozen=True)
@@ -68,6 +69,12 @@ class ResponseHeard(ResponseEvent):
 
     item_id: str
     text_end: int
+
+
+@dataclass(frozen=True)
+class ResponseScreen(ResponseEvent):
+    item_id: str
+    text: str
 
 
 @dataclass(frozen=True)
@@ -158,6 +165,7 @@ OutputEvent = (
     | ResponseProgress
     | ResponseHeard
     | UnitDecision
+    | ResponseScreen
     | AudioFinished
     | FunctionCallFinished
     | ResponseFinished
